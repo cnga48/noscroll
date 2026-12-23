@@ -1,19 +1,7 @@
 /**
  * Gesture suppression for the isolated player.
  *
- * The signature feature: a friend sends you a reel in a DM. You can watch THAT
- * video. You cannot scroll to the next one. That is the difference between a
- * 30-second check-in and a 30-minute spiral.
- *
- * Every advance path must be made inert, not just vertical touch:
- *   - touch swipe          - wheel / trackpad
- *   - arrow keys, space, PageDown/PageUp, j/k
- *   - CSS scroll-snap paging
- *   - autoplay-next timers and <link rel=prefetch> of the next item
- *
- * On an advance attempt we REDIRECT BACK to the thread rather than silently
- * eating the gesture. A dead gesture reads as a broken app; a redirect reads as
- * intentional.
+ * A single video can be watched, but navigation to another item is blocked.
  */
 
 export interface IsolateOptions {
@@ -27,8 +15,6 @@ const ADVANCE_KEYS = new Set([
   'ArrowUp',
   'PageDown',
   'PageUp',
-  ' ',
-  'Spacebar',
   'j',
   'k',
 ]);
@@ -48,14 +34,15 @@ export function isIsolationActive(): boolean {
 export function enableIsolation(opts: IsolateOptions): void {
   if (active) return;
   active = true;
+
   const threshold = opts.threshold ?? 24;
+  let startX = 0;
   let startY = 0;
   let fired = false;
 
   const fire = () => {
     if (fired) return;
     fired = true;
-    // Debounce: one advance attempt should produce one navigation, not twenty.
     setTimeout(() => {
       fired = false;
     }, 800);
@@ -63,22 +50,32 @@ export function enableIsolation(opts: IsolateOptions): void {
   };
 
   const onTouchStart = (e: TouchEvent) => {
+    startX = e.touches[0]?.clientX ?? 0;
     startY = e.touches[0]?.clientY ?? 0;
     fired = false;
   };
+
   const onTouchMove = (e: TouchEvent) => {
-    const y = e.touches[0]?.clientY ?? 0;
-    if (Math.abs(y - startY) > threshold) {
+    const touch = e.touches[0];
+    if (!touch) return;
+
+    const deltaX = Math.abs(touch.clientX - startX);
+    const deltaY = Math.abs(touch.clientY - startY);
+
+    // Only intercept deliberate vertical swipes. Horizontal movement remains
+    // available for video seeking and other player controls.
+    if (deltaY > threshold && deltaY > deltaX) {
       stop(e);
       fire();
-    } else {
-      stop(e);
     }
   };
+
   const onWheel = (e: WheelEvent) => {
+    if (Math.abs(e.deltaY) <= 4) return;
     stop(e);
-    if (Math.abs(e.deltaY) > 4) fire();
+    fire();
   };
+
   const onKey = (e: KeyboardEvent) => {
     if (!ADVANCE_KEYS.has(e.key)) return;
     stop(e);
@@ -99,7 +96,6 @@ export function enableIsolation(opts: IsolateOptions): void {
   add('wheel', onWheel);
   add('keydown', onKey);
 
-  // Kill scroll-snap paging and overflow scrolling at the document level.
   const style = document.createElement('style');
   style.setAttribute('data-noscroll', 'isolation');
   style.textContent = `
@@ -109,7 +105,6 @@ export function enableIsolation(opts: IsolateOptions): void {
   document.documentElement.appendChild(style);
   teardown.push(() => style.remove());
 
-  // Drop prefetch/preload hints for the next item.
   const killPrefetch = () => {
     document
       .querySelectorAll('link[rel="prefetch"],link[rel="preload"][as="video"],link[rel="next"]')

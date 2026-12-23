@@ -126,7 +126,7 @@ describe('rule lint', () => {
 
   it('the core blocks still default ON, so a fresh install works with no setup', () => {
     const mustDefaultOn: Record<string, string[]> = {
-      'instagram.json': ['reels-tab', 'reels-route', 'explore-tab', 'explore-route'],
+      'instagram.json': ['reels-tab', 'reels-route'],
       'youtube.json': ['shorts-route', 'shorts-shelf', 'shorts-nav'],
     };
     for (const [file, bundle] of bundles) {

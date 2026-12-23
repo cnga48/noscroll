@@ -14,7 +14,6 @@ const yt = JSON.parse(readFileSync(join(ROOT, 'rules/youtube.json'), 'utf8')) as
 
 const ytShorts = yt.services.youtube.surfaces['shorts-route'] as RouteBlockSurface;
 const igReels = ig.services.instagram.surfaces['reels-route'] as RouteBlockSurface;
-const igExplore = ig.services.instagram.surfaces['explore-route'] as RouteBlockSurface;
 const igIsolate = ig.services.instagram.surfaces['isolated-player'] as IsolateSurface;
 
 describe('YouTube Shorts addresses go home', () => {
@@ -56,22 +55,22 @@ describe('Instagram route blocks', () => {
     }
   });
 
-  it('blocks every explore route', () => {
-    const res = compile(igExplore.patterns);
+  it('leaves every Explore route accessible', () => {
+    const res = compile(igReels.patterns);
     for (const p of ['/explore/', '/explore/tags/cats/', '/explore/locations/1/']) {
-      expect(matchesAny(p, res), p).toBe(true);
+      expect(matchesAny(p, res), p).toBe(false);
     }
   });
 
-  it('does not block DMs, profiles, or permalinks', () => {
-    const res = [...compile(igReels.patterns), ...compile(igExplore.patterns)];
+  it('does not block DMs, profiles, permalinks, or the home page', () => {
+    const res = compile(igReels.patterns);
     for (const p of ['/direct/inbox/', '/direct/t/123/', '/someuser/', '/p/Cabc/', '/']) {
       expect(matchesAny(p, res), p).toBe(false);
     }
   });
 
   it('never blocks an auth route', () => {
-    const res = [...compile(igReels.patterns), ...compile(igExplore.patterns)];
+    const res = compile(igReels.patterns);
     for (const p of ['/accounts/login/', '/challenge/', '/accounts/onetap/']) {
       expect(matchesAny(p, res), p).toBe(false);
     }
@@ -79,6 +78,10 @@ describe('Instagram route blocks', () => {
 });
 
 describe('isolated player', () => {
+  it('blocks advance attempts without navigating back', () => {
+    expect(igIsolate.onAdvance).toBe('block');
+  });
+
   it('activates on single-item permalinks', () => {
     const res = compile(igIsolate.patterns);
     expect(matchesAny('/reel/Cabc123/', res)).toBe(true);

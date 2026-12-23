@@ -55,35 +55,6 @@
           },
           "defaultEnabled": true
         },
-        "explore-tab": {
-          "kind": "dom-remove",
-          "label": "Block Explore",
-          "selectors": [
-            "nav a[href^='/explore']",
-            "[role='tablist'] a[href^='/explore']",
-            "[role='navigation'] a[href^='/explore']",
-            "a[href^='/explore/'][role='link']",
-            "div[role='menuitem'] a[href^='/explore']"
-          ],
-          "afterRemove": "rejustify",
-          "observe": true,
-          "probe": {
-            "expectMin": 1,
-            "onlyWhenSignedIn": true
-          },
-          "defaultEnabled": true
-        },
-        "explore-route": {
-          "kind": "route-block",
-          "label": "Block Explore",
-          "patterns": [
-            "^/explore(/|$)",
-            "^/explore/tags/",
-            "^/explore/locations/"
-          ],
-          "redirect": "/",
-          "defaultEnabled": true
-        },
         "suggested-posts": {
           "kind": "dom-remove",
           "defaultEnabled": true,
@@ -184,7 +155,7 @@
             "^/reel/[^/]+",
             "^/p/[^/]+"
           ],
-          "onAdvance": "back",
+          "onAdvance": "block",
           "defaultEnabled": true
         }
       },

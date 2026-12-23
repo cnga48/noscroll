@@ -50,9 +50,9 @@ describe('Instagram', () => {
     expect(nav.style.justifyContent).toBe('space-around');
   });
 
-  it('removes the Explore nav icon', () => {
+  it('keeps the Explore nav icon visible', () => {
     run(ig);
-    expect(document.querySelector("nav a[href^='/explore']")).toBeNull();
+    expect(document.querySelector("nav a[href^='/explore']")).not.toBeNull();
   });
 
   it('keeps Home, DMs, Notifications and Profile — the preserved surfaces', () => {
@@ -82,16 +82,16 @@ describe('Instagram', () => {
     expect(document.getElementById('post-sponsored')).not.toBeNull();
   });
 
-  it('every block can be switched off by the user — nothing is forced on', () => {
-    run(ig, { 'instagram.reels-tab': false, 'instagram.explore-tab': false });
+  it('allows the Reels block to be switched off while Explore stays visible', () => {
+    run(ig, { 'instagram.reels-tab': false });
     expect(document.querySelector("nav a[href^='/reels']")).not.toBeNull();
     expect(document.querySelector("nav a[href^='/explore']")).not.toBeNull();
   });
 
-  it('but blocks default to ON, so a fresh install blocks without setup', () => {
+  it('blocks Reels by default while leaving Explore visible', () => {
     run(ig);
     expect(document.querySelector("nav a[href^='/reels']")).toBeNull();
-    expect(document.querySelector("nav a[href^='/explore']")).toBeNull();
+    expect(document.querySelector("nav a[href^='/explore']")).not.toBeNull();
   });
 
   it('removes the in-feed Reels tray', () => {

@@ -107,7 +107,7 @@ export interface IsolateSurface extends SurfaceBase {
   /** Routes that render exactly one item and must not advance to a next item. */
   patterns: string[];
   /** Where to send the user when they try to advance. */
-  onAdvance: 'back' | 'redirect';
+  onAdvance: 'back' | 'redirect' | 'block';
   redirect?: string;
 }
 

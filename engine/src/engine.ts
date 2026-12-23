@@ -310,6 +310,7 @@ function handleRoute(path: string): void {
     const target = isolate;
     enableIsolation({
       onAdvance: () => {
+        if (target.onAdvance === 'block') return;
         if (target.onAdvance === 'redirect' && target.redirect) location.assign(target.redirect);
         else history.back();
       },
