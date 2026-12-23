@@ -16,7 +16,7 @@
 #               signature (codesign --sign -), deepest first, and the app and each .appex carry their
 #               entitlements in it. Nothing goes to Apple. Publik's Iris app reads those entitlements,
 #               signs the app again with team R5R3ZS54LV and installs it on an iPhone.
-#   3. android: assembleRelease (unit tests first) with PUBLIK_APP_TOKEN, then zipalign and apksigner
+#   3. android: assembleRelease (unit tests first), then zipalign and apksigner
 #               with the release key in the secrets ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD,
 #               ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. Keep that key: an APK signed with another key
 #               cannot update an installed copy.
@@ -411,16 +411,14 @@ jobs:
     steps:
       - name: Check the secrets (names only, never a value)
         env:
-          PUBLIK_APP_TOKEN: ${{ secrets.PUBLIK_APP_TOKEN }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           missing=""
-          for n in PUBLIK_APP_TOKEN ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do [ -n "${!n}" ] || missing="$missing $n"; done
+          for n in ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do [ -n "${!n}" ] || missing="$missing $n"; done
           [ -z "$missing" ] || { echo "::error::These repo secrets are empty:$missing"; exit 1; }
-          case "$PUBLIK_APP_TOKEN" in pat_*) ;; *) echo "::error::PUBLIK_APP_TOKEN is not a pat_ token."; exit 1 ;; esac
           echo "The secrets are set."
 
       - uses: actions/checkout@v4
@@ -443,12 +441,8 @@ jobs:
           done
           echo "engine and $(ls rules/*.json | wc -l) rule files are the same in both apps."
 
-      # As publik-test-builds.yml and build-apk.yml: the unit tests, then the build (a release build
-      # fails without the publik app token).
-      - name: Build the release APK (unit tests first, gate required)
-        env:
-          PUBLIK_APP_TOKEN: ${{ secrets.PUBLIK_APP_TOKEN }}
-          PUBLIK_GATE_MODE: required
+      # Run unit tests before building the Android release APK.
+      - name: Build the release APK (unit tests first)
         run: cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
 
       # The key goes to a temp file only and is deleted at once. apksigner reads the passwords from

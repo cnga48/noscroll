@@ -2,15 +2,17 @@ package app.noscroll
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.webkit.WebView
-import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.PopupMenu
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import app.noscroll.publik.Publik
-import app.noscroll.publik.PublikGateView
 import app.noscroll.shield.ShieldSettings
 import app.noscroll.shield.StatusActivity
 import app.noscroll.web.EngineInjector
@@ -21,70 +23,28 @@ import kotlinx.coroutines.launch
 private fun otherService(current: String) = if (current == "instagram") "youtube" else "instagram"
 private fun serviceLabel(service: String) = if (service == "youtube") "YouTube" else "Instagram"
 
-/**
- * The wrapped browser host.
- *
- * Android's WebView differs from WKWebView in two ways that matter here:
- *
- *  1. There is no per-profile cookie partition, so account isolation is done by
- *     SessionCookieJar rather than by the platform. See that file.
- *  2. `shouldInterceptRequest` exists, so hidden Reel media can be refused at the
- *     network layer instead of merely hidden after download — a real capability
- *     iOS lacks.
- *
- * There is no five-tab shell here (Sleep / Home / Shield / You) the way there is
- * on iOS — that UI was never built for this platform; see the README note added
- * alongside this file. What exists is the minimum needed for the wrapper and the
- * shield to both actually be usable: a way to reach the other probe-verified
- * service, and a way to see and change what's shielded (StatusActivity).
- */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var wrappedClient: WrappedWebViewClient
     private lateinit var cookieJar: SessionCookieJar
-    private lateinit var settings: ShieldSettings
-    private lateinit var switchServiceButton: Button
+    private lateinit var switchMenuButton: ImageButton
 
     private var currentService = "instagram"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Sign in with publik (publik/Publik.kt). Required mode: it comes first, and NoScroll's own
-        // screen starts only after the gate lets the person through. Optional mode: no wall; it is
-        // on the Status screen, and a device that is already signed in starts usage counting.
-        Publik.watchForeground(application)
-        Publik.launchArguments = Publik.launchArgumentsFrom(intent?.extras)
-        // Signed in earlier in this process (for example, the Shield's "open" button or a recreated
-        // activity): go straight to the app; the gate does not show again.
-        if (Publik.signedInThisProcess) {
-            startApp()
-            return
-        }
-        if (Publik.GATE_OPTIONAL) {
-            startApp()
-            lifecycleScope.launch { Publik.resume(this@MainActivity) }
-            return
-        }
-        val gate = PublikGateView(this)
-        setContentView(gate.view)
-        lifecycleScope.launch {
-            Publik.ensureSignedIn(this@MainActivity, gate)
-            startApp()
-        }
+        startApp()
     }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun startApp() {
         cookieJar = SessionCookieJar(this)
-        settings = ShieldSettings(this)
-        // Fresh installs must block by default (README: "the core ones —
-        // Reels, Shorts, Explore, suggested posts — arrive switched on"). Not
-        // calling this was the reason the shield could never appear even
-        // with the accessibility permission granted: nothing was ever
-        // marked as shielded. Idempotent — see the doc comment on it.
-        settings.ensureDefaultsInitialized()
+        val shieldSettings = ShieldSettings(this)
+        shieldSettings.ensureDefaultsInitialized()
 
         wrappedClient = WrappedWebViewClient(
             onRouteChange = { /* engine handles SPA routing in-page */ },
@@ -95,46 +55,39 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
-            // Stock UA, unmodified: a custom user agent is a fingerprint that
-            // raises the rate of "suspicious login attempt" checkpoints against
-            // our users' own accounts.
             webViewClient = wrappedClient
             addJavascriptInterface(EngineInjector.Bridge(), "NoScrollAndroid")
         }
 
-        switchServiceButton = Button(this).apply {
-            setOnClickListener { switchService(otherService(currentService)) }
+        switchMenuButton = ImageButton(this).apply {
+            contentDescription = "NoScroll menu"
+            setImageResource(android.R.drawable.ic_menu_more)
+            setColorFilter(Color.DKGRAY)
+            scaleType = android.widget.ImageView.ScaleType.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xEFFFFFFF.toInt())
+            }
+            elevation = dp(4).toFloat()
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { showAppMenu(this) }
         }
 
-        setContentView(
-            FrameLayout(this).apply {
-                addView(webView)
-                addView(
-                    switchServiceButton,
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { gravity = Gravity.TOP or Gravity.START; topMargin = 32; leftMargin = 24 },
-                )
-                // Blocking failures used to be silent — no screen anywhere told
-                // you whether the accessibility permission was granted or
-                // whether anything was actually marked as shielded. This is
-                // the way in to that answer, always reachable regardless of
-                // which service is loaded.
-                addView(
-                    Button(this@MainActivity).apply {
-                        text = getString(R.string.status_button)
-                        setOnClickListener {
-                            startActivity(Intent(this@MainActivity, StatusActivity::class.java))
-                        }
-                    },
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { gravity = Gravity.TOP or Gravity.END; topMargin = 32; rightMargin = 24 },
-                )
-            },
-        )
+        val root = FrameLayout(this).apply {
+            addView(webView, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ))
+            addView(switchMenuButton, FrameLayout.LayoutParams(
+                dp(44), dp(44),
+                Gravity.TOP or Gravity.END,
+            ).apply {
+                topMargin = dp(12)
+                rightMargin = dp(12)
+            })
+        }
+
+        setContentView(root)
 
         lifecycleScope.launch {
             cookieJar.switchTo(DEFAULT_ACCOUNT)
@@ -142,7 +95,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** User-initiated switch between the two probe-verified services. */
+    private fun showAppMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(0, MENU_SWITCH, 0, "Switch to ${serviceLabel(otherService(currentService))}")
+            menu.add(0, MENU_STATUS, 1, "Status")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    MENU_SWITCH -> {
+                        switchService(otherService(currentService))
+                        true
+                    }
+                    MENU_STATUS -> {
+                        startActivity(Intent(this@MainActivity, StatusActivity::class.java))
+                        true
+                    }
+                    else -> false
+                }
+            }
+            show()
+        }
+    }
+
     private fun switchService(service: String) {
         if (service == currentService) return
         currentService = service
@@ -150,7 +123,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadService(service: String) {
-        switchServiceButton.text = getString(R.string.switch_service_button, serviceLabel(otherService(service)))
         EngineInjector.install(this, webView, wrappedClient, service)
         webView.loadUrl(homeUrl(service))
     }
@@ -162,18 +134,20 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (!::cookieJar.isInitialized) return // still on Sign in with publik
-        // Persist the outgoing session before anything else can touch the
-        // process-global jar.
-        cookieJar.currentAccountId()?.let { cookieJar.save(it) }
+        if (::cookieJar.isInitialized) {
+            cookieJar.currentAccountId()?.let { cookieJar.save(it) }
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else super.onBackPressed()
+        if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
+        else super.onBackPressed()
     }
 
     companion object {
         private const val DEFAULT_ACCOUNT = "default"
+        private const val MENU_SWITCH = 1
+        private const val MENU_STATUS = 2
     }
 }

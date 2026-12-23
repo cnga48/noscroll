@@ -128,18 +128,7 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
 
       - name: Build the debug APK
-        env:
-          PUBLIK_APP_TOKEN: ${{ secrets.PUBLIK_APP_TOKEN }}
         run: cd android && ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
-
-      - name: A release build without the app token fails
-        run: |
-          cd android
-          if ./gradlew --no-daemon -q :app:preReleaseBuild > ../no-token.log 2>&1; then
-            echo "::error::A release build without the publik app token did not fail."; exit 1
-          fi
-          grep -q "no publik app token" ../no-token.log || { tail -n 40 ../no-token.log; exit 1; }
-          echo "OK: the release build failed with the expected error."
 
       - uses: actions/upload-artifact@v4
         with:
