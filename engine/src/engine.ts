@@ -189,6 +189,151 @@ function rejustify(parent: Element | null): void {
   }
 }
 
+const MENU_BUTTON_ID = 'noscroll-menu-button';
+
+function hrefPath(link: HTMLAnchorElement): string | null {
+  try {
+    return new URL(link.getAttribute('href') ?? '', location.href).pathname;
+  } catch {
+    return null;
+  }
+}
+
+function childBelow(container: Element, node: Element): Element | null {
+  let child: Element = node;
+  while (child.parentElement && child.parentElement !== container) child = child.parentElement;
+  return child.parentElement === container ? child : null;
+}
+
+function hasReelsIcon(link: HTMLAnchorElement): boolean {
+  return Array.from(link.querySelectorAll('svg')).some((svg) =>
+    svg.getAttribute('aria-label') === 'Reels' ||
+    Array.from(svg.querySelectorAll('title')).some((title) => title.textContent?.trim() === 'Reels'),
+  );
+}
+
+function openMenuFromButton(event: MouseEvent): void {
+  event.preventDefault();
+  event.stopPropagation();
+  const button = event.currentTarget as HTMLElement | null;
+  if (!button) return;
+  const rect = button.getBoundingClientRect();
+  send({
+    type: 'open-menu',
+    x: rect.left + rect.width / 2,
+    y: rect.top + rect.height / 2,
+  });
+}
+
+function instagramRowFor(target: Element): Element | null {
+  const isMenuButton = target.id === MENU_BUTTON_ID;
+  for (let row = target.parentElement; row; row = row.parentElement) {
+    const links = Array.from(row.querySelectorAll('a[href]')) as HTMLAnchorElement[];
+    const byPath = (path: string) => links.find((link) => hrefPath(link) === path);
+    const home = byPath('/');
+    const explore = byPath('/explore/');
+    const messages = byPath('/direct/inbox/');
+    const profile = links.find((link) => {
+      const path = hrefPath(link) ?? '';
+      return /^\/[^/]+\/$/.test(path) &&
+        !new Set(['/reels/', '/explore/', '/direct/inbox/', '/notifications/']).has(path);
+    });
+    const reels = isMenuButton ? target : target as HTMLAnchorElement;
+    if (!home || !explore || !messages || !profile) continue;
+    if (!isMenuButton && (hrefPath(reels as HTMLAnchorElement) !== '/reels/' || !hasReelsIcon(reels as HTMLAnchorElement))) continue;
+
+    // The real tab row has one separate child slot for each destination. This
+    // rejects a broad page ancestor that happens to contain all of the links.
+    const slots = [home, explore, messages, profile, reels].map((item) => childBelow(row, item));
+    if (slots.some((slot) => slot === null) || new Set(slots).size !== slots.length) continue;
+    return row;
+  }
+  return null;
+}
+
+function createMenuButton(kind: 'instagram' | 'youtube'): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.id = MENU_BUTTON_ID;
+  button.type = 'button';
+  button.setAttribute('aria-label', 'NoScroll menu');
+  button.textContent = 'NS';
+  button.style.cssText = kind === 'instagram'
+    ? 'appearance:none;box-sizing:border-box;width:48px;height:48px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:inherit;font-family:inherit;font-size:11px;font-weight:600;padding:0;cursor:pointer;touch-action:manipulation;'
+    : 'appearance:none;box-sizing:border-box;width:100%;height:100%;min-height:48px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:inherit;font-family:inherit;font-size:12px;font-weight:600;padding:0;cursor:pointer;touch-action:manipulation;';
+  button.onclick = openMenuFromButton;
+  return button;
+}
+
+/** Replace the service's actual tab slot. No generic bar-level fallback. */
+function installMenuButton(): void {
+  // The shared engine also runs in WKWebView. This native menu belongs only to
+  // Android, so do not render a dead button in the iOS shell.
+  if (!window.NoScrollAndroid?.postMessage) return;
+  if (serviceName !== 'instagram' && serviceName !== 'youtube') return;
+
+  const existing = Array.from(document.querySelectorAll(`#${MENU_BUTTON_ID}`)) as HTMLButtonElement[];
+  let target: Element | null = null;
+  let slot: Element | null = null;
+
+  if (serviceName === 'instagram') {
+    const reelsLinks = Array.from(document.querySelectorAll('a[href]'))
+      .filter((node) => hrefPath(node as HTMLAnchorElement) === '/reels/' && hasReelsIcon(node as HTMLAnchorElement)) as HTMLAnchorElement[];
+    for (const link of reelsLinks) {
+      const row = instagramRowFor(link);
+      if (row) {
+        target = link;
+        slot = row;
+        break;
+      }
+    }
+    if (!target) {
+      for (const button of existing) {
+        const row = instagramRowFor(button);
+        if (row) {
+          target = button;
+          slot = row;
+          break;
+        }
+      }
+    }
+  } else {
+    const bars = Array.from(document.querySelectorAll('ytm-pivot-bar-renderer[role="tablist"]'));
+    for (const bar of bars) {
+      const items = Array.from(bar.children).filter((child) => child.tagName === 'YTM-PIVOT-BAR-ITEM-RENDERER');
+      const item = items.find((candidate) => candidate.querySelector('.pivot-bar-item-tab.pivot-shorts[role="tab"]'))
+        ?? items.find((candidate) => candidate.querySelector(`#${MENU_BUTTON_ID}`));
+      if (!item) continue;
+      const tab = item.querySelector('.pivot-bar-item-tab.pivot-shorts[role="tab"]');
+      const button = item.querySelector(`#${MENU_BUTTON_ID}`);
+      target = tab ?? button;
+      slot = bar;
+      break;
+    }
+  }
+
+  if (!target || !slot) {
+    // A stale entry from a replaced bar must not remain as a misplaced fallback.
+    for (const button of existing) button.remove();
+    return;
+  }
+
+  let button = target.id === MENU_BUTTON_ID ? target as HTMLButtonElement : null;
+  if (!button) {
+    button = createMenuButton(serviceName as 'instagram' | 'youtube');
+    if (serviceName === 'youtube') {
+      // Keep YouTube's own pivot item wrapper and its tab-sized layout.
+      button.className = 'pivot-bar-item-tab noscroll-menu-tab';
+      target.replaceWith(button);
+    } else {
+      target.replaceWith(button);
+    }
+  }
+
+  // This also collapses stale copies after a site redraw cloned/replaced tabs.
+  for (const duplicate of existing) if (duplicate !== button) duplicate.remove();
+  button.onclick = openMenuFromButton;
+}
+
 function sweepDom(): void {
   if (!service || inert) return;
   // A login form that appears after the page started (a single-page app, or a server page that
@@ -198,6 +343,9 @@ function sweepDom(): void {
     return;
   }
   const path = location.pathname + location.search;
+
+  // Replace the tab before its matching DOM-removal rule can remove the slot.
+  installMenuButton();
 
   for (const [name, s] of Object.entries(service.surfaces)) {
     if (s.kind !== 'dom-remove') continue;

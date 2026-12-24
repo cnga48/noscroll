@@ -18,6 +18,7 @@ object EngineInjector {
         webView: WebView,
         wrapped: WrappedWebViewClient,
         service: String,
+        onScaleChanged: (Float) -> Unit,
     ): Boolean {
         return try {
             val engine = context.assets.open(ENGINE_ASSET)
@@ -37,6 +38,15 @@ object EngineInjector {
             """.trimIndent()
 
             webView.webViewClient = object : WebViewClient() {
+                override fun onScaleChanged(
+                    view: WebView?,
+                    oldScale: Float,
+                    newScale: Float,
+                ) {
+                    super.onScaleChanged(view, oldScale, newScale)
+                    onScaleChanged(newScale)
+                }
+
                 override fun onPageStarted(
                     view: WebView?,
                     url: String?,
@@ -94,15 +104,19 @@ object EngineInjector {
         return bundled
     }
 
-    class Bridge {
+    class Bridge(private val onOpenMenu: (Float, Float) -> Unit) {
         @JavascriptInterface
         fun postMessage(json: String) {
             runCatching {
                 val msg = JSONObject(json)
-
-                if (BuildConfig.DEBUG) Log.d("NoScroll", json)
-
                 when (msg.optString("type")) {
+                    "open-menu" -> {
+                        val x = msg.optDouble("x", Double.NaN)
+                        val y = msg.optDouble("y", Double.NaN)
+                        if (x.isFinite() && y.isFinite()) {
+                            onOpenMenu(x.toFloat(), y.toFloat())
+                        }
+                    }
                     "probe" -> RuleHealth.report(
                         msg.optString("ruleId"),
                         msg.optInt("expected"),

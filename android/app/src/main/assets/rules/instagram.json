@@ -29,7 +29,7 @@
             "expectMin": 1,
             "onlyWhenSignedIn": true
           },
-          "defaultEnabled": true
+          "defaultEnabled": false
         },
         "reels-route": {
           "kind": "route-block",
@@ -53,11 +53,11 @@
           "probe": {
             "expectMin": 0
           },
-          "defaultEnabled": true
+          "defaultEnabled": false
         },
         "suggested-posts": {
           "kind": "dom-remove",
-          "defaultEnabled": true,
+          "defaultEnabled": false,
           "label": "Hide suggested posts",
           "selectors": [
             "article:has([aria-label='Suggested for you'])",
@@ -156,7 +156,7 @@
             "^/p/[^/]+"
           ],
           "onAdvance": "block",
-          "defaultEnabled": true
+          "defaultEnabled": false
         }
       },
       "signedOutWhen": [
@@ -165,5 +165,5 @@
       ]
     }
   },
-  "signature": "yCcjVgB0G1r4PTFIKZxhTJjfXDMCeBAcRxPvwna7pF78um/gOncuNpWAHc4lqCqAQ6N2OKDH8G50pjIbdPvECg=="
+  "signature": "5YR/6+vnjjno6zhMP9uTpjk+UQ49fjwQu2gEmNegnd7aptetzx62BvWk1KQ4kiOxZWZQA4AaicfQ4XBauxYgBw=="
 }

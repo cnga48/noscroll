@@ -163,6 +163,7 @@ export interface EngineConfig {
 }
 
 export type BridgeMessage =
+  | { type: 'open-menu'; x: number; y: number }
   | { type: 'probe'; ruleId: string; expected: number; actual: number; bundleVersion: number }
   | { type: 'blocked'; ruleId: string; count: number }
   | { type: 'route'; path: string; blocked: boolean }

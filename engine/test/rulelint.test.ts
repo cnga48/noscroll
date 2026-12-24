@@ -124,9 +124,9 @@ describe('rule lint', () => {
     }
   });
 
-  it('the core blocks still default ON, so a fresh install works with no setup', () => {
+  it('route and Shorts blocks default ON while Instagram nav choices remain user-controlled', () => {
     const mustDefaultOn: Record<string, string[]> = {
-      'instagram.json': ['reels-tab', 'reels-route'],
+      'instagram.json': ['reels-route'],
       'youtube.json': ['shorts-route', 'shorts-shelf', 'shorts-nav'],
     };
     for (const [file, bundle] of bundles) {
