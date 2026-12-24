@@ -39,58 +39,44 @@ object RuleBundleVerifier {
         }
     }
 
-    fun verify(context: Context, rawJson: String): Boolean {
-    return try {
-        verifyWithPublicKey(rawJson, loadPublicKey(context).encoded)
-    } catch (error: Exception) {
-        Log.e("NoScroll", "Rule verification error", error)
-        false
-    }
-}
-
-internal fun verifyWithPublicKey(
-    rawJson: String,
-    publicKeyRaw: ByteArray
-): Boolean {
-    return try {
-        if (publicKeyRaw.size != Ed25519PublicKeyParameters.KEY_SIZE) {
-            return false
-        }
-
-        val bundle = JSONObject(rawJson)
-        val signatureText = bundle.optString("signature", "")
-        if (signatureText.isBlank()) return false
-
-        val signature = Base64.getDecoder().decode(signatureText)
-        if (signature.size != 64) return false
-
-        val canonical = canonicalize(bundle).toByteArray(Charsets.UTF_8)
-        Log.e("NoScroll", "Canonical JSON: ${canonical.toString(Charsets.UTF_8)}")
-
-        val publicKey = Ed25519PublicKeyParameters(publicKeyRaw, 0)
-        val verifier = Ed25519Signer()
-
-        verifier.init(false, publicKey)
-        verifier.update(canonical, 0, canonical.size)
-
-        val verified = verifier.verifySignature(signature)
-
-val digest = java.security.MessageDigest
-    .getInstance("SHA-256")
-    .digest(canonical)
-    .joinToString("") { "%02x".format(it) }
-
-Log.e(
-    "NoScroll",
-    "Signature result: $verified, canonical SHA-256: $digest, bytes: ${canonical.size}"
-)
-
-verified
+        fun verify(context: Context, rawJson: String): Boolean {
+        return try {
+            verifyWithPublicKey(rawJson, loadPublicKey(context).encoded)
         } catch (error: Exception) {
-        Log.e("NoScroll", "Signature verification processing error", error)
-        false
+            Log.e("NoScroll", "Rule verification error", error)
+            false
+        }
     }
-}
+
+    internal fun verifyWithPublicKey(
+        rawJson: String,
+        publicKeyRaw: ByteArray
+    ): Boolean {
+        return try {
+            if (publicKeyRaw.size != Ed25519PublicKeyParameters.KEY_SIZE) {
+                return false
+            }
+
+            val bundle = JSONObject(rawJson)
+            val signatureText = bundle.optString("signature", "")
+            if (signatureText.isBlank()) return false
+
+            val signature = Base64.getDecoder().decode(signatureText)
+            if (signature.size != 64) return false
+
+            val canonical = canonicalize(bundle).toByteArray(Charsets.UTF_8)
+            val publicKey = Ed25519PublicKeyParameters(publicKeyRaw, 0)
+            val verifier = Ed25519Signer()
+
+            verifier.init(false, publicKey)
+            verifier.update(canonical, 0, canonical.size)
+
+            verifier.verifySignature(signature)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     internal fun canonicalize(bundle: JSONObject): String {
         val copy = JSONObject(bundle.toString())
         copy.remove("signature")
