@@ -19,6 +19,8 @@ import app.noscroll.web.EngineInjector
 import app.noscroll.web.SessionCookieJar
 import app.noscroll.web.WrappedWebViewClient
 import kotlinx.coroutines.launch
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 
 private fun otherService(current: String) = if (current == "instagram") "youtube" else "instagram"
 private fun serviceLabel(service: String) = if (service == "youtube") "YouTube" else "Instagram"
@@ -82,18 +84,109 @@ class MainActivity : AppCompatActivity() {
                 dp(44), dp(44),
                 Gravity.TOP or Gravity.END,
             ).apply {
-                topMargin = dp(12)
-                rightMargin = dp(12)
+                val prefs = getSharedPreferences("menu_position", MODE_PRIVATE)
+                topMargin = prefs.getInt("top", dp(12))
+                rightMargin = prefs.getInt("right", dp(12))
             })
         }
 
         setContentView(root)
+        enableMenuDragging(root)
 
         lifecycleScope.launch {
             cookieJar.switchTo(DEFAULT_ACCOUNT)
             loadService(currentService)
         }
     }
+    
+    private fun enableMenuDragging(root: FrameLayout) {
+    val button = switchMenuButton
+    val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+
+    var downX = 0f
+    var downY = 0f
+    var startTop = 0
+    var startRight = 0
+    var dragging = false
+    var moved = false
+
+    val longPress = Runnable {
+        dragging = true
+    }
+
+    button.setOnTouchListener { view, event ->
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.rawX
+                downY = event.rawY
+
+                val params = view.layoutParams as FrameLayout.LayoutParams
+                startTop = params.topMargin
+                startRight = params.rightMargin
+
+                dragging = false
+                moved = false
+
+                view.postDelayed(longPress, 450)
+                true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - downX
+                val dy = event.rawY - downY
+
+                if (!dragging &&
+                    (kotlin.math.abs(dx) > touchSlop ||
+                     kotlin.math.abs(dy) > touchSlop)
+                ) {
+                    moved = true
+                    view.removeCallbacks(longPress)
+                }
+
+                if (dragging) {
+                    val params = view.layoutParams as FrameLayout.LayoutParams
+
+                    params.topMargin = (startTop + dy.toInt())
+                        .coerceIn(0, (root.height - view.height).coerceAtLeast(0))
+
+                    params.rightMargin = (startRight - dx.toInt())
+                        .coerceIn(0, (root.width - view.width).coerceAtLeast(0))
+
+                    view.layoutParams = params
+                }
+
+                true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                view.removeCallbacks(longPress)
+
+                if (dragging) {
+                    val params = view.layoutParams as FrameLayout.LayoutParams
+
+                    getSharedPreferences("menu_position", MODE_PRIVATE)
+                        .edit()
+                        .putInt("top", params.topMargin)
+                        .putInt("right", params.rightMargin)
+                        .apply()
+                } else if (!moved) {
+                    view.performClick()
+                }
+
+                dragging = false
+                true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                view.removeCallbacks(longPress)
+                dragging = false
+                true
+            }
+
+            else -> true
+        }
+    }
+}
 
     private fun showAppMenu(anchor: View) {
         PopupMenu(this, anchor).apply {
@@ -123,9 +216,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadService(service: String) {
-        EngineInjector.install(this, webView, wrappedClient, service)
-        webView.loadUrl(homeUrl(service))
+    if (!EngineInjector.install(this, webView, wrappedClient, service)) {
+        android.widget.Toast.makeText(
+            this,
+            "NoScroll security verification failed. The page was not loaded.",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        return
     }
+
+    webView.loadUrl(homeUrl(service))
+}
 
     private fun homeUrl(service: String) = when (service) {
         "youtube" -> "https://m.youtube.com/"
