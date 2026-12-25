@@ -26,6 +26,8 @@ import app.noscroll.usage.ServiceUsageController
 import app.noscroll.usage.ServiceUsageEligibility
 import app.noscroll.usage.ServiceUsageRuntime
 import kotlinx.coroutines.launch
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
 private fun otherService(current: String) = if (current == "instagram") "youtube" else "instagram"
@@ -41,6 +43,16 @@ internal class PopupMenuOpenGate {
     }
 
     fun onDismiss() { showing = false }
+}
+
+internal class CallbackCompletionGate<T : Any> {
+    private val completed = Collections.newSetFromMap(WeakHashMap<T, Boolean>())
+
+    fun completeOnce(value: T, completion: () -> Unit): Boolean {
+        if (!completed.add(value)) return false
+        completion()
+        return true
+    }
 }
 
 class MainActivity : AppCompatActivity() {
@@ -67,6 +79,10 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var menuLifecycleRevision = 0L
     private val popupMenuGate = PopupMenuOpenGate()
     private var activePopupMenu: PopupMenu? = null
+    private var activeFullscreenView: View? = null
+    private var activeFullscreenCallback: WebChromeClient.CustomViewCallback? = null
+    private var savedSystemUiVisibility: Int? = null
+    private val fullscreenCallbackGate = CallbackCompletionGate<WebChromeClient.CustomViewCallback>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -214,6 +230,7 @@ class MainActivity : AppCompatActivity() {
         loadGeneration += 1
         pageReadyGeneration = -1L
         committedPageHost = null
+        hideFullscreenCustomView(completeCallback = true)
         webView.stopLoading()
         wrappedClient = createWrappedWebViewClient(loadGeneration)
         webView.webViewClient = wrappedClient
@@ -222,6 +239,24 @@ class MainActivity : AppCompatActivity() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 super.onProgressChanged(view, newProgress)
                 if (newProgress == 100) view?.url?.let { onServicePageCommitted(it, callbackGeneration) }
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (callback == null) return
+                if (view == null) {
+                    completeFullscreenCallback(callback)
+                    return
+                }
+                showFullscreenCustomView(view, callback)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onShowCustomView(view: View?, requestedOrientation: Int, callback: CustomViewCallback?) {
+                onShowCustomView(view, callback)
+            }
+
+            override fun onHideCustomView() {
+                hideFullscreenCustomView(completeCallback = true)
             }
         }
         if (!EngineInjector.install(this, webView, wrappedClient, service) { scale ->
@@ -262,9 +297,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun webViewIsVisible(): Boolean =
-        ::webView.isInitialized && webView.isAttachedToWindow && webView.isShown &&
+        activeFullscreenView?.let {
+            it.isAttachedToWindow && it.isShown && it.windowVisibility == View.VISIBLE
+        } ?: (::webView.isInitialized && webView.isAttachedToWindow && webView.isShown &&
             webView.visibility == View.VISIBLE && webView.windowVisibility == View.VISIBLE &&
-            webView.width > 0 && webView.height > 0
+            webView.width > 0 && webView.height > 0)
 
     private fun canCountCurrentPage(): Boolean {
         if (!activityResumed || pageReadyGeneration != loadGeneration || !webViewIsVisible()) return false
@@ -403,8 +440,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         menuLifecycleRevision += 1
-        dismissActivePopupMenu()
         activityResumed = false
+        dismissActivePopupMenu()
+        hideFullscreenCustomView(completeCallback = true)
         stopUsageSession()
         super.onPause()
         if (::cookieJar.isInitialized) {
@@ -414,9 +452,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         menuLifecycleRevision += 1
-        dismissActivePopupMenu()
         activityClosing = true
         activityResumed = false
+        dismissActivePopupMenu()
+        hideFullscreenCustomView(completeCallback = true)
         stopUsageSession()
         usageHandler.removeCallbacksAndMessages(null)
         checkpointRunnable = null
@@ -426,8 +465,67 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
+        if (activeFullscreenView != null) hideFullscreenCustomView(completeCallback = true)
+        else if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
         else super.onBackPressed()
+    }
+
+    private fun showFullscreenCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+        if (activeFullscreenView != null) {
+            if (callback !== activeFullscreenCallback) completeFullscreenCallback(callback)
+            return
+        }
+        if (activityClosing || isFinishing || isDestroyed || !activityResumed ||
+            !::rootContainer.isInitialized || !rootContainer.isAttachedToWindow || view.parent != null) {
+            completeFullscreenCallback(callback)
+            return
+        }
+
+        activeFullscreenView = view
+        activeFullscreenCallback = callback
+        savedSystemUiVisibility = window.decorView.systemUiVisibility
+        try {
+            rootContainer.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+            webView.visibility = View.GONE
+        } catch (failure: RuntimeException) {
+            hideFullscreenCustomView(completeCallback = true)
+            Log.e(MENU_LOG_TAG, "Could not show YouTube fullscreen content", failure)
+        }
+    }
+
+    private fun hideFullscreenCustomView(completeCallback: Boolean) {
+        val view = activeFullscreenView
+        val callback = activeFullscreenCallback
+        activeFullscreenView = null
+        activeFullscreenCallback = null
+
+        if (view != null && ::rootContainer.isInitialized && view.parent === rootContainer) {
+            rootContainer.removeView(view)
+        }
+        if (::webView.isInitialized) webView.visibility = View.VISIBLE
+        savedSystemUiVisibility?.let { window.decorView.systemUiVisibility = it }
+        savedSystemUiVisibility = null
+
+        if (completeCallback && callback != null) completeFullscreenCallback(callback)
+    }
+
+    private fun completeFullscreenCallback(callback: WebChromeClient.CustomViewCallback) {
+        runCatching { fullscreenCallbackGate.completeOnce(callback) { callback.onCustomViewHidden() } }
+            .onFailure { Log.w(MENU_LOG_TAG, "Fullscreen callback completion failed", it) }
     }
 
     companion object {
