@@ -25,6 +25,8 @@ import java.io.ByteArrayInputStream
 class WrappedWebViewClient(
     private val onRouteChange: (String) -> Unit,
     private val isMediaBlockingEnabled: () -> Boolean,
+    private val loadGeneration: Long = 0L,
+    private val onPageReady: (String, Long) -> Unit = { _, _ -> },
 ) : WebViewClient() {
 
     /**
@@ -98,4 +100,30 @@ class WrappedWebViewClient(
         super.onPageFinished(view, url)
         url?.let { onRouteChange(it) }
     }
+
+    override fun onPageCommitVisible(view: WebView?, url: String?) {
+        super.onPageCommitVisible(view, url)
+        url?.let { onPageReady(it, loadGeneration) }
+    }
+}
+
+internal object PageCommitValidator {
+    fun accepts(
+        callbackGeneration: Long,
+        currentGeneration: Long,
+        callbackUrl: String?,
+        currentWebViewUrl: String?,
+        serviceId: String,
+    ): Boolean {
+        if (callbackGeneration != currentGeneration) return false
+        if (callbackUrl.isNullOrBlank() || currentWebViewUrl.isNullOrBlank()) return false
+        if (callbackUrl != currentWebViewUrl) return false
+        val host = runCatching { java.net.URI(callbackUrl).host }.getOrNull()
+        return app.noscroll.usage.ServiceUsageEligibility.hostMatches(serviceId, host)
+    }
+}
+
+internal object UsageActivityCallbackGuard {
+    fun accepts(isDestroyed: Boolean, callbackRevision: Long, currentRevision: Long): Boolean =
+        !isDestroyed && callbackRevision == currentRevision
 }

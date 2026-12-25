@@ -4,9 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.webkit.WebView
+import android.webkit.WebChromeClient
 import android.widget.FrameLayout
 import android.widget.PopupMenu
 import androidx.appcompat.app.AppCompatActivity
@@ -14,13 +18,30 @@ import androidx.lifecycle.lifecycleScope
 import app.noscroll.shield.ShieldSettings
 import app.noscroll.shield.StatusActivity
 import app.noscroll.web.EngineInjector
+import app.noscroll.web.PageCommitValidator
 import app.noscroll.web.SessionCookieJar
+import app.noscroll.web.UsageActivityCallbackGuard
 import app.noscroll.web.WrappedWebViewClient
+import app.noscroll.usage.ServiceUsageController
+import app.noscroll.usage.ServiceUsageEligibility
+import app.noscroll.usage.ServiceUsageRuntime
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private fun otherService(current: String) = if (current == "instagram") "youtube" else "instagram"
 private fun serviceLabel(service: String) = if (service == "youtube") "YouTube" else "Instagram"
+
+internal class PopupMenuOpenGate {
+    private var showing = false
+
+    fun tryOpen(activityValid: Boolean, requestRevision: Long, currentRevision: Long): Boolean {
+        if (!activityValid || requestRevision != currentRevision || showing) return false
+        showing = true
+        return true
+    }
+
+    fun onDismiss() { showing = false }
+}
 
 class MainActivity : AppCompatActivity() {
 
@@ -31,6 +52,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cookieJar: SessionCookieJar
     private var currentService = "instagram"
     private var webViewPageScale = 1f
+    private lateinit var usageController: ServiceUsageController
+    private val usageHandler = Handler(Looper.getMainLooper())
+    private var activityResumed = false
+    private var activityClosing = false
+    private var pageReadyGeneration = -1L
+    private var loadGeneration = 0L
+    private var usageRevision = 0L
+    private var requestedStartRevision: Long? = null
+    private var startedPageGeneration: Long? = null
+    private var checkpointRunnable: Runnable? = null
+    private var startRetryRunnable: Runnable? = null
+    private var committedPageHost: String? = null
+    @Volatile private var menuLifecycleRevision = 0L
+    private val popupMenuGate = PopupMenuOpenGate()
+    private var activePopupMenu: PopupMenu? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,29 +75,33 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun startApp() {
+        usageController = ServiceUsageRuntime.controller(applicationContext)
         cookieJar = SessionCookieJar(this)
         val shieldSettings = ShieldSettings(this)
         shieldSettings.ensureDefaultsInitialized()
 
-        wrappedClient = WrappedWebViewClient(
-            onRouteChange = { /* engine handles SPA routing in-page */ },
-            isMediaBlockingEnabled = { true },
-        )
+        wrappedClient = createWrappedWebViewClient(loadGeneration)
 
-        webView = WebView(this).apply {
+        webView = object : WebView(this) {
+            override fun onVisibilityChanged(changedView: View, visibility: Int) {
+                super.onVisibilityChanged(changedView, visibility)
+                if (::webView.isInitialized) onWebViewVisibilityMayHaveChanged()
+            }
+
+            override fun onWindowVisibilityChanged(visibility: Int) {
+                super.onWindowVisibilityChanged(visibility)
+                if (::webView.isInitialized) onWebViewVisibilityMayHaveChanged()
+            }
+        }.apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             webViewClient = wrappedClient
             addJavascriptInterface(EngineInjector.Bridge {
                 xCss: Float, yCss: Float ->
+                val requestRevision = menuLifecycleRevision
                 runOnUiThread {
-                    val host = runCatching { Uri.parse(webView.url).host.orEmpty().lowercase() }
-                        .getOrDefault("")
-                    val expectedDomain = if (currentService == "youtube") "youtube.com" else "instagram.com"
-                    if (host == expectedDomain || host.endsWith(".$expectedDomain")) {
-                        showAppMenu(xCss, yCss)
-                    }
+                    showAppMenu(xCss, yCss, requestRevision)
                 }
             }, "NoScrollAndroid")
         }
@@ -90,63 +130,271 @@ class MainActivity : AppCompatActivity() {
             loadService(currentService)
         }
     }
-    private fun showAppMenu(xCss: Float, yCss: Float) {
-        val density = resources.displayMetrics.density
-        val cssToScreenPixels = density * webViewPageScale
-        val webViewScreenLocation = IntArray(2)
-        val rootScreenLocation = IntArray(2)
-        webView.getLocationOnScreen(webViewScreenLocation)
-        rootContainer.getLocationOnScreen(rootScreenLocation)
+    private fun showAppMenu(xCss: Float, yCss: Float, requestRevision: Long) {
+        if (!popupMenuGate.tryOpen(
+                activityValid = isMenuWindowValid(),
+                requestRevision = requestRevision,
+                currentRevision = menuLifecycleRevision,
+            )) return
 
-        val localX = (
-            webViewScreenLocation[0] + (xCss * cssToScreenPixels).roundToInt() - rootScreenLocation[0]
-        ).coerceIn(0, (rootContainer.width - 1).coerceAtLeast(0))
-        val localY = (
-            webViewScreenLocation[1] + (yCss * cssToScreenPixels).roundToInt() - rootScreenLocation[1]
-        ).coerceIn(0, (rootContainer.height - 1).coerceAtLeast(0))
-        popupMenuAnchor.x = localX.toFloat()
-        popupMenuAnchor.y = localY.toFloat()
+        try {
+            val density = resources.displayMetrics.density
+            val cssToScreenPixels = density * webViewPageScale
+            val webViewScreenLocation = IntArray(2)
+            val rootScreenLocation = IntArray(2)
+            webView.getLocationOnScreen(webViewScreenLocation)
+            rootContainer.getLocationOnScreen(rootScreenLocation)
 
-        PopupMenu(this, popupMenuAnchor, Gravity.END).apply {
-            menu.add(0, MENU_SWITCH, 0, "Switch to ${serviceLabel(otherService(currentService))}")
-            menu.add(0, MENU_STATUS, 1, "Status")
-            setOnMenuItemClickListener { item ->
+            val localX = (
+                webViewScreenLocation[0] + (xCss * cssToScreenPixels).roundToInt() - rootScreenLocation[0]
+            ).coerceIn(0, (rootContainer.width - 1).coerceAtLeast(0))
+            val localY = (
+                webViewScreenLocation[1] + (yCss * cssToScreenPixels).roundToInt() - rootScreenLocation[1]
+            ).coerceIn(0, (rootContainer.height - 1).coerceAtLeast(0))
+            popupMenuAnchor.x = localX.toFloat()
+            popupMenuAnchor.y = localY.toFloat()
+
+            val menu = PopupMenu(this, popupMenuAnchor, Gravity.END)
+            activePopupMenu = menu
+            menu.menu.add(0, MENU_SWITCH, 0, "Switch to ${serviceLabel(otherService(currentService))}")
+            menu.menu.add(0, MENU_STATUS, 1, "Status")
+            menu.setOnDismissListener {
+                if (activePopupMenu === menu) activePopupMenu = null
+                popupMenuGate.onDismiss()
+            }
+            menu.setOnMenuItemClickListener { item ->
                 when (item.itemId) {
-                    MENU_SWITCH -> {
-                        switchService(otherService(currentService))
-                        true
-                    }
-                    MENU_STATUS -> {
-                        startActivity(Intent(this@MainActivity, StatusActivity::class.java))
-                        true
-                    }
+                    MENU_SWITCH -> { switchService(otherService(currentService)); true }
+                    MENU_STATUS -> { startActivity(Intent(this@MainActivity, StatusActivity::class.java)); true }
                     else -> false
                 }
             }
-            show()
+            menu.show()
+        } catch (failure: RuntimeException) {
+            activePopupMenu = null
+            popupMenuGate.onDismiss()
+            Log.e(MENU_LOG_TAG, "Could not show the service menu", failure)
         }
+    }
+
+    private fun isMenuWindowValid(): Boolean {
+        if (activityClosing || isFinishing || isDestroyed || !activityResumed) return false
+        if (!::webView.isInitialized || !::rootContainer.isInitialized || !::popupMenuAnchor.isInitialized) return false
+        if (!webView.isAttachedToWindow || !webView.isShown || webView.windowVisibility != View.VISIBLE) return false
+        if (!popupMenuAnchor.isAttachedToWindow || !popupMenuAnchor.isShown) return false
+        if (!rootContainer.isAttachedToWindow || !rootContainer.isShown) return false
+        val decorToken = window.decorView.windowToken ?: return false
+        return webView.windowToken == decorToken &&
+            popupMenuAnchor.windowToken == decorToken &&
+            rootContainer.windowToken == decorToken &&
+            currentWebViewMatchesService()
+    }
+
+    private fun currentWebViewMatchesService(): Boolean {
+        val host = runCatching { Uri.parse(webView.url).host }.getOrNull()
+        return ServiceUsageEligibility.hostMatches(currentService, host)
+    }
+
+    private fun dismissActivePopupMenu() {
+        activePopupMenu?.dismiss()
+        activePopupMenu = null
+        popupMenuGate.onDismiss()
     }
 
     private fun switchService(service: String) {
         if (service == currentService) return
+        stopUsageSession()
         currentService = service
         loadService(service)
     }
 
     private fun loadService(service: String) {
-    if (!EngineInjector.install(this, webView, wrappedClient, service) { scale ->
-        webViewPageScale = scale
-    }) {
-        android.widget.Toast.makeText(
-            this,
-            "NoScroll security verification failed. The page was not loaded.",
-            android.widget.Toast.LENGTH_LONG,
-        ).show()
-        return
+        menuLifecycleRevision += 1
+        dismissActivePopupMenu()
+        loadGeneration += 1
+        pageReadyGeneration = -1L
+        committedPageHost = null
+        webView.stopLoading()
+        wrappedClient = createWrappedWebViewClient(loadGeneration)
+        webView.webViewClient = wrappedClient
+        val callbackGeneration = loadGeneration
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                super.onProgressChanged(view, newProgress)
+                if (newProgress == 100) view?.url?.let { onServicePageCommitted(it, callbackGeneration) }
+            }
+        }
+        if (!EngineInjector.install(this, webView, wrappedClient, service) { scale ->
+                webViewPageScale = scale
+            }) {
+            android.widget.Toast.makeText(
+                this,
+                "NoScroll security verification failed. The page was not loaded.",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+
+        webView.loadUrl(homeUrl(service))
     }
 
-    webView.loadUrl(homeUrl(service))
-}
+    private fun createWrappedWebViewClient(generation: Long) = WrappedWebViewClient(
+        onRouteChange = { /* engine handles SPA routing in-page */ },
+        isMediaBlockingEnabled = { true },
+        loadGeneration = generation,
+        onPageReady = ::onServicePageCommitted,
+    )
+
+    private fun onServicePageCommitted(url: String, callbackGeneration: Long) {
+        runOnUiThread {
+            if (activityClosing || isDestroyed || !PageCommitValidator.accepts(
+                    callbackGeneration = callbackGeneration,
+                    currentGeneration = loadGeneration,
+                    callbackUrl = url,
+                    currentWebViewUrl = if (::webView.isInitialized) webView.url else null,
+                    serviceId = currentService,
+                )) return@runOnUiThread
+            val host = runCatching { Uri.parse(url).host }.getOrNull()?.lowercase()
+            committedPageHost = host
+            pageReadyGeneration = callbackGeneration
+            reevaluateUsageStart()
+        }
+    }
+
+    private fun webViewIsVisible(): Boolean =
+        ::webView.isInitialized && webView.isAttachedToWindow && webView.isShown &&
+            webView.visibility == View.VISIBLE && webView.windowVisibility == View.VISIBLE &&
+            webView.width > 0 && webView.height > 0
+
+    private fun canCountCurrentPage(): Boolean {
+        if (!activityResumed || pageReadyGeneration != loadGeneration || !webViewIsVisible()) return false
+        val currentHost = runCatching { Uri.parse(webView.url).host }.getOrNull()
+        return ServiceUsageEligibility.canStart(
+            serviceId = currentService,
+            pageHost = currentHost,
+            activityResumed = activityResumed,
+            pageCommitted = ServiceUsageEligibility.hostMatches(currentService, committedPageHost),
+            webViewVisible = webViewIsVisible(),
+        ) && ServiceUsageEligibility.hostMatches(currentService, currentHost)
+    }
+
+    private fun reevaluateUsageStart() {
+        if (!canCountCurrentPage()) return
+        val revision = usageRevision
+        if (requestedStartRevision == revision || startedPageGeneration == loadGeneration) return
+        requestedStartRevision = revision
+        val pageGeneration = loadGeneration
+        val service = currentService
+        usageController.enqueueStartSession(service).whenComplete { started, failure ->
+            runOnUiThread {
+                if (!UsageActivityCallbackGuard.accepts(activityClosing || isDestroyed, revision, usageRevision)) return@runOnUiThread
+                if (pageGeneration != loadGeneration) return@runOnUiThread
+                if (failure != null) {
+                    if (requestedStartRevision == revision) requestedStartRevision = null
+                    reportUsageFailure("start", failure)
+                    scheduleStartRetry(pageGeneration, revision)
+                    return@runOnUiThread
+                }
+                if (revision != usageRevision || pageGeneration != loadGeneration || !canCountCurrentPage()) {
+                    return@runOnUiThread
+                }
+                requestedStartRevision = null
+                if (started == true) {
+                    startedPageGeneration = pageGeneration
+                    scheduleUsageCheckpoint(pageGeneration, revision)
+                }
+            }
+        }
+    }
+
+    private fun stopUsageSession() {
+        usageRevision += 1
+        requestedStartRevision = null
+        startedPageGeneration = null
+        removeUsageCheckpoint()
+        removeStartRetry()
+        val callbackRevision = usageRevision
+        usageController.enqueueStopSession().whenComplete { _, failure ->
+            runOnUiThread {
+                if (!UsageActivityCallbackGuard.accepts(activityClosing || isDestroyed, callbackRevision, usageRevision)) return@runOnUiThread
+                if (failure != null) reportUsageFailure("stop", failure)
+            }
+        }
+    }
+
+    private fun scheduleStartRetry(pageGeneration: Long, revision: Long) {
+        removeStartRetry()
+        val retry = Runnable {
+            startRetryRunnable = null
+            if (UsageActivityCallbackGuard.accepts(activityClosing || isDestroyed, revision, usageRevision) &&
+                pageGeneration == loadGeneration && canCountCurrentPage()) {
+                reevaluateUsageStart()
+            }
+        }
+        startRetryRunnable = retry
+        usageHandler.postDelayed(retry, USAGE_CHECKPOINT_INTERVAL_MS)
+    }
+
+    private fun removeStartRetry() {
+        startRetryRunnable?.let(usageHandler::removeCallbacks)
+        startRetryRunnable = null
+    }
+
+    private fun onWebViewVisibilityMayHaveChanged() {
+        if (activityClosing || isDestroyed) return
+        if (canCountCurrentPage()) reevaluateUsageStart()
+        else if (requestedStartRevision != null || startedPageGeneration != null) stopUsageSession()
+    }
+
+    private fun scheduleUsageCheckpoint(pageGeneration: Long, revision: Long) {
+        removeUsageCheckpoint()
+        val task = Runnable {
+            if (pageGeneration != loadGeneration || revision != usageRevision || !canCountCurrentPage()) {
+                if (startedPageGeneration != null) stopUsageSession()
+                return@Runnable
+            }
+            usageController.enqueueCheckpoint().whenComplete { state, failure ->
+                runOnUiThread {
+                    if (!UsageActivityCallbackGuard.accepts(activityClosing || isDestroyed, revision, usageRevision)) return@runOnUiThread
+                    if (pageGeneration != loadGeneration) return@runOnUiThread
+                    if (failure != null) reportUsageFailure("checkpoint", failure)
+                    if (pageGeneration != loadGeneration || revision != usageRevision || !canCountCurrentPage()) return@runOnUiThread
+                    if (state?.isLimitReached == true) {
+                        startedPageGeneration = null
+                        removeUsageCheckpoint()
+                    } else if (startedPageGeneration == pageGeneration) {
+                        scheduleUsageCheckpoint(pageGeneration, revision)
+                    }
+                }
+            }
+        }
+        checkpointRunnable = task
+        usageHandler.postDelayed(task, USAGE_CHECKPOINT_INTERVAL_MS)
+    }
+
+    private fun removeUsageCheckpoint() {
+        checkpointRunnable?.let(usageHandler::removeCallbacks)
+        checkpointRunnable = null
+    }
+
+    private fun reportUsageFailure(operation: String, failure: Throwable) {
+        Log.e(USAGE_LOG_TAG, "Daily usage $operation failed; the controller will retry when possible", failure)
+        if (!activityClosing && !isFinishing && !isDestroyed) {
+            android.widget.Toast.makeText(
+                this,
+                "Daily usage could not be saved. NoScroll will retry.",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        menuLifecycleRevision += 1
+        activityResumed = true
+        usageRevision += 1
+        reevaluateUsageStart()
+    }
 
     private fun homeUrl(service: String) = when (service) {
         "youtube" -> "https://m.youtube.com/"
@@ -154,10 +402,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        menuLifecycleRevision += 1
+        dismissActivePopupMenu()
+        activityResumed = false
+        stopUsageSession()
         super.onPause()
         if (::cookieJar.isInitialized) {
             cookieJar.currentAccountId()?.let { cookieJar.save(it) }
         }
+    }
+
+    override fun onDestroy() {
+        menuLifecycleRevision += 1
+        dismissActivePopupMenu()
+        activityClosing = true
+        activityResumed = false
+        stopUsageSession()
+        usageHandler.removeCallbacksAndMessages(null)
+        checkpointRunnable = null
+        startRetryRunnable = null
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
@@ -167,6 +431,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val MENU_LOG_TAG = "NoScrollMenu"
+        private const val USAGE_LOG_TAG = "NoScrollUsage"
+        private const val USAGE_CHECKPOINT_INTERVAL_MS = 10_000L
         private const val DEFAULT_ACCOUNT = "default"
         private const val MENU_SWITCH = 1
         private const val MENU_STATUS = 2
