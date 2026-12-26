@@ -11,17 +11,30 @@ import java.time.ZoneOffset
 import java.util.concurrent.Executors
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class ServiceUsageControllerTest {
 
     private class MemoryValues : UsagePreferenceValues {
         private val records = mutableMapOf<String, String>()
         val snapshots = mutableListOf<Map<String, String>>()
+        var failNextGet = false
         var failNextPut = false
+        var failNextClear = false
+        var clearCount = 0
         var successfulPutsBeforeFailure: Int? = null
         var beforeNextPut: (() -> Unit)? = null
+        var beforeNextClear: (() -> Unit)? = null
 
-        override fun get(key: String): String? = records[key]
+        override fun get(key: String): String? {
+            if (failNextGet) {
+                failNextGet = false
+                throw IllegalStateException("simulated Store read failure")
+            }
+            return records[key]
+        }
+
+        fun snapshot(): Map<String, String> = records.toMap()
 
         override fun put(key: String, value: String): Boolean {
             records[key] = value
@@ -32,6 +45,14 @@ class ServiceUsageControllerTest {
                 successfulPutsBeforeFailure = remaining - 1
             }
             if (failNextPut) { failNextPut = false; return false }
+            return true
+        }
+
+        override fun clear(): Boolean {
+            clearCount += 1
+            beforeNextClear?.let { beforeNextClear = null; it() }
+            if (failNextClear) { failNextClear = false; return false }
+            records.clear()
             return true
         }
     }
@@ -517,6 +538,306 @@ class ServiceUsageControllerTest {
         assertNull(reopened.activeServiceId())
         assertEquals(5_000L, reopened.stateFor("instagram").usedMilliseconds)
     }
+
+    @Test
+    fun queuedClearStopsActiveSessionAndAllowsANewSessionAfterward() {
+        val h = harness()
+        h.controller.enqueueConfigureLimit("instagram", true, 1_800).get()
+        h.controller.enqueueConfigureLimit("youtube", true, 1_800).get()
+        assertTrue(h.controller.enqueueStartSession("instagram").get())
+        h.time.advance(5_000)
+
+        h.controller.enqueueClearDailyUsage().get()
+
+        assertNull(h.controller.activeServiceId())
+        assertTrue(h.values.snapshot().isEmpty())
+        assertFalse(h.store.stateFor("instagram", dayAt(h.time.wall)).dailyLimitEnabled)
+        assertFalse(h.store.stateFor("youtube", dayAt(h.time.wall)).dailyLimitEnabled)
+
+        h.controller.enqueueConfigureLimit("youtube", true, 1_800).get()
+        assertTrue(h.controller.enqueueStartSession("youtube").get())
+        h.time.advance(2_000)
+        val stopped = h.controller.enqueueStopSession().get()
+        assertEquals(2_000L, stopped?.usedMilliseconds)
+        h.controller.close()
+    }
+
+    @Test
+    fun queuedClearDoesNotRunWhenActiveSessionStopFails() {
+        val h = harness()
+        h.controller.enqueueConfigureLimit("instagram", true, 1_800).get()
+        assertTrue(h.controller.enqueueStartSession("instagram").get())
+        h.time.advance(3_000)
+        h.values.failNextPut = true
+
+        try {
+            h.controller.enqueueClearDailyUsage().get()
+            throw AssertionError("clear must fail when stopping the active session fails")
+        } catch (expected: ExecutionException) {
+            assertTrue(expected.cause is UsagePersistenceException)
+        }
+
+        assertEquals(0, h.values.clearCount)
+        assertNull(h.controller.activeServiceId())
+        assertTrue(h.values.snapshot().containsKey("service.instagram"))
+
+        h.controller.enqueueClearDailyUsage().get()
+        assertTrue(h.values.snapshot().isEmpty())
+        h.controller.close()
+    }
+
+    @Test
+    fun queuedClearAbortsWhenNonSessionPendingWriteCannotBeRetried() {
+        val h = harness()
+        h.values.failNextPut = true
+        try {
+            h.controller.enqueueConfigureLimit("instagram", true, 1_800).get()
+            throw AssertionError("failed configuration commit must be reported")
+        } catch (expected: ExecutionException) {
+            assertTrue(expected.cause is UsagePersistenceException)
+        }
+        h.values.failNextPut = true
+
+        try {
+            h.controller.enqueueClearDailyUsage().get()
+            throw AssertionError("clear must abort when Store retry fails")
+        } catch (expected: ExecutionException) {
+            assertTrue(expected.cause is UsagePersistenceException)
+        }
+
+        assertEquals(0, h.values.clearCount)
+        assertTrue(h.values.snapshot().containsKey("service.instagram"))
+        h.controller.close()
+    }
+
+    @Test
+    fun synchronousStartWaitsForQueuedClearAndCanStartAfterward() {
+        val h = harness()
+        h.controller.configureLimit("instagram", enabled = true, limitSeconds = 1_800)
+        val clearEntered = CountDownLatch(1)
+        val allowClear = CountDownLatch(1)
+        val startAttempted = CountDownLatch(1)
+        val startFinished = CountDownLatch(1)
+        h.values.beforeNextClear = {
+            clearEntered.countDown()
+            allowClear.await()
+        }
+
+        val clear = h.controller.enqueueClearDailyUsage()
+        assertTrue(clearEntered.await(2, TimeUnit.SECONDS))
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val start = pool.submit<Boolean> {
+                startAttempted.countDown()
+                try {
+                    h.controller.startSession("instagram")
+                } finally {
+                    startFinished.countDown()
+                }
+            }
+            assertTrue(startAttempted.await(2, TimeUnit.SECONDS))
+            assertFalse("synchronous start must wait while clear owns the Controller lock", startFinished.await(100, TimeUnit.MILLISECONDS))
+
+            allowClear.countDown()
+            clear.get()
+            assertFalse("the pre-clear start observes the cleared, disabled default", start.get())
+
+            h.controller.configureLimit("instagram", enabled = true, limitSeconds = 1_800)
+            assertTrue(h.controller.startSession("instagram"))
+            assertEquals("instagram", h.controller.activeServiceId())
+        } finally {
+            allowClear.countDown()
+            pool.shutdownNow()
+            h.controller.close()
+        }
+    }
+
+    @Test
+    fun enqueueStateForReturnsIndependentFullStatesForBothServices() {
+        val h = harness()
+        h.controller.enqueueConfigureLimit("instagram", enabled = true, limitSeconds = 1_800)
+            .get()
+        h.controller.enqueueConfigureLimit("youtube", enabled = true, limitSeconds = 900)
+            .get()
+        assertTrue(h.controller.enqueueStartSession("instagram").get())
+        h.time.advance(12_000)
+
+        val stopped = h.controller.enqueueStopSession()
+        val instagramRead = h.controller.enqueueStateFor("instagram")
+        val youtubeRead = h.controller.enqueueStateFor("youtube")
+
+        assertEquals(12_000L, stopped.get()?.usedMilliseconds)
+        val instagram = instagramRead.get()
+        val youtube = youtubeRead.get()
+        assertEquals("instagram", instagram.serviceId)
+        assertTrue(instagram.dailyLimitEnabled)
+        assertEquals(1_800L, instagram.dailyLimitSeconds)
+        assertEquals(12_000L, instagram.usedMilliseconds)
+        assertEquals("youtube", youtube.serviceId)
+        assertTrue(youtube.dailyLimitEnabled)
+        assertEquals(900L, youtube.dailyLimitSeconds)
+        assertEquals(0L, youtube.usedMilliseconds)
+        h.controller.close()
+    }
+
+    @Test
+    fun enqueueStateForReflectsEarlierConfigureAndCheckpointAndLaterWorkContinues() {
+        val h = harness()
+        val configure = h.controller.enqueueConfigureLimit("instagram", enabled = true, limitSeconds = 60)
+        val configuredRead = h.controller.enqueueStateFor("instagram")
+        assertTrue(configure.get().dailyLimitEnabled)
+        assertEquals(60L, configuredRead.get().dailyLimitSeconds)
+
+        assertTrue(h.controller.enqueueStartSession("instagram").get())
+        h.time.advance(4_000)
+        val checkpoint = h.controller.enqueueCheckpoint()
+        val afterCheckpoint = h.controller.enqueueStateFor("instagram")
+        assertEquals(4_000L, checkpoint.get()?.usedMilliseconds)
+        assertEquals(4_000L, afterCheckpoint.get().usedMilliseconds)
+
+        h.time.advance(3_000)
+        val laterCheckpoint = h.controller.enqueueCheckpoint()
+        val afterLaterWork = h.controller.enqueueStateFor("instagram")
+        assertEquals(7_000L, laterCheckpoint.get()?.usedMilliseconds)
+        assertEquals(7_000L, afterLaterWork.get().usedMilliseconds)
+        h.controller.close()
+    }
+
+    @Test
+    fun enqueueStateForCompletesExceptionallyWhenStoreReadFails() {
+        val h = harness()
+        h.values.failNextGet = true
+
+        try {
+            h.controller.enqueueStateFor("instagram").get()
+            throw AssertionError("Store read failure must be reported through the Future")
+        } catch (expected: ExecutionException) {
+            assertTrue(expected.cause is IllegalStateException)
+            assertEquals("simulated Store read failure", expected.cause?.message)
+        }
+
+        // A failed read does not poison the serial queue; the next read completes.
+        assertEquals("instagram", h.controller.enqueueStateFor("instagram").get().serviceId)
+        h.controller.close()
+    }
+
+    @Test
+    fun unlockForCurrentDayResumesCountingWithoutResettingOrRelockingSameDay() {
+        val h = harness()
+        h.controller.enqueueConfigureLimit("instagram", enabled = true, limitSeconds = 10).get()
+        h.controller.enqueueConfigureLimit("youtube", enabled = true, limitSeconds = 10).get()
+
+        assertTrue(h.controller.enqueueStartSessionWithState("instagram").get().started)
+        h.time.advance(10_000)
+        val reached = h.controller.enqueueCheckpoint().get()
+        assertTrue(reached?.isLocked == true)
+        assertNull(h.controller.activeServiceId())
+
+        val blockedStart = h.controller.enqueueStartSessionWithState("instagram").get()
+        assertFalse(blockedStart.started)
+        assertTrue(blockedStart.state.isLocked)
+
+        // YouTube remains independent and unlocked while Instagram is locked.
+        assertTrue(h.controller.enqueueStartSessionWithState("youtube").get().started)
+        h.time.advance(10_000)
+        assertTrue(h.controller.enqueueCheckpoint().get()?.isLocked == true)
+
+        val unlocked = h.controller.enqueueUnlockForCurrentDay("instagram").get()
+        assertFalse(unlocked.isLocked)
+        assertTrue(unlocked.isUnlockedForCurrentDay)
+        assertTrue(unlocked.dailyLimitEnabled)
+        assertEquals(10L, unlocked.dailyLimitSeconds)
+        assertEquals(10_000L, unlocked.usedMilliseconds)
+
+        // YouTube must stay locked after unlocking Instagram.
+        assertTrue(h.controller.enqueueStateFor("youtube").get().isLocked)
+
+        // Instagram resumes and keeps counting past the limit without re-locking.
+        val resumed = h.controller.enqueueStartSessionWithState("instagram").get()
+        assertTrue(resumed.started)
+        h.time.advance(15_000)
+        val afterMoreUsage = h.controller.enqueueCheckpoint().get()
+        assertEquals(25_000L, afterMoreUsage?.usedMilliseconds)
+        assertTrue(afterMoreUsage?.isLimitReached == true)
+        assertTrue(afterMoreUsage?.isUnlockedForCurrentDay == true)
+        assertFalse(afterMoreUsage?.isLocked == true)
+        assertEquals("instagram", h.controller.activeServiceId())
+        h.controller.close()
+    }
+
+    @Test
+    fun unlockPreferenceSurvivesControllerRestartOnSameDayAndResetsNextDay() {
+        val h = harness(utc("2026-12-25T23:59:00Z"))
+        h.controller.configureLimit("instagram", enabled = true, limitSeconds = 10)
+        h.controller.startSession("instagram")
+        h.time.advance(10_000)
+        assertTrue(h.controller.checkpoint()?.isLocked == true)
+
+        h.controller.unlockForCurrentDay("instagram")
+        h.controller.close()
+
+        // Simulate app restart on the same local day.
+        val restarted = ServiceUsageController(
+            ServiceUsageStore(h.values), h.time, h.time, UtcDayProvider(),
+        )
+        val sameDayState = restarted.stateFor("instagram")
+        assertFalse(sameDayState.isLocked)
+        assertTrue(sameDayState.isUnlockedForCurrentDay)
+        assertEquals(10_000L, sameDayState.usedMilliseconds)
+        assertTrue(restarted.startSession("instagram"))
+        h.time.advance(5_000)
+        assertEquals(15_000L, restarted.checkpoint()?.usedMilliseconds)
+        restarted.stopSession()
+
+        // Advance past local midnight without restarting.
+        h.time.setWallTime(utc("2026-12-26T00:00:05Z"))
+        val nextDayState = restarted.stateFor("instagram")
+        assertEquals("2026-12-26", nextDayState.localDayKey)
+        assertEquals(0L, nextDayState.usedMilliseconds)
+        assertNull(nextDayState.limitReachedDayKey)
+        assertNull(nextDayState.unlockedDayKey)
+        assertFalse(nextDayState.isLocked)
+        assertTrue(nextDayState.dailyLimitEnabled)
+        assertEquals(10L, nextDayState.dailyLimitSeconds)
+        restarted.close()
+    }
+
+    @Test
+    fun midnightCrossingWhileUnlockedContinuesIntoFreshLockedEligibleNewDay() {
+        val h = harness(utc("2026-12-25T23:59:45Z"))
+        h.controller.configureLimit("instagram", enabled = true, limitSeconds = 10)
+        h.controller.startSession("instagram")
+        h.time.advance(10_000)
+        assertTrue(h.controller.checkpoint()?.isLocked == true)
+
+        h.controller.unlockForCurrentDay("instagram")
+        assertTrue(h.controller.startSession("instagram"))
+        // 23:59:55 -> 00:00:05: 5s recorded on unlocked Dec 25, 5s on fresh Dec 26.
+        h.time.advance(10_000)
+        val dec26 = h.controller.checkpoint()
+        assertEquals("2026-12-26", dec26?.localDayKey)
+        assertEquals(5_000L, dec26?.usedMilliseconds)
+        assertNull(dec26?.limitReachedDayKey)
+        assertNull(dec26?.unlockedDayKey)
+        assertFalse(dec26?.isLocked == true)
+
+        // Dec 26 must re-lock normally once its own 10s limit is reached.
+        h.time.advance(5_000)
+        val dec26Locked = h.controller.checkpoint()
+        assertEquals(10_000L, dec26Locked?.usedMilliseconds)
+        assertTrue(dec26Locked?.isLocked == true)
+        assertNull(dec26Locked?.unlockedDayKey)
+        h.controller.close()
+    }
+
+    @Test
+    fun millisUntilNextDayBoundaryReturnsRemainingDurationUntilMidnight() {
+        val h = harness(utc("2026-12-25T23:59:45Z"))
+        assertEquals(15_000L, h.controller.enqueueMillisUntilNextDayBoundary().get())
+        h.controller.close()
+    }
+
+    private fun dayAt(wall: Long): ServiceDailyLimitDay = UtcDayProvider().dayAt(wall)
 
     private fun utc(iso: String): Long = Instant.parse(iso).toEpochMilli()
 }

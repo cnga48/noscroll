@@ -7,6 +7,7 @@
     <string name="shield_subtitle">You can still read messages and see people you follow — without the feed that goes on forever.</string>
     <string name="shield_primary">Open in NoScroll</string>
     <string name="shield_secondary">Not now</string>
+    <string name="shield_unknown_app">This app</string>
 
     <!-- Shown in Android's own accessibility settings screen. -->
     <string name="accessibility_description">NoScroll checks which app is in the foreground so it can show your shield screen when you open an app you have chosen to set aside. It cannot read the contents of any app, and never taps or acts inside one.</string>
@@ -22,4 +23,39 @@
     <string name="status_service_instagram">Instagram</string>
     <string name="status_service_youtube">YouTube</string>
     <string name="status_rule_warning">Some rules haven\'t matched anything this session and may be out of date: %1$s</string>
+    <string name="security_verification_failed">NoScroll security verification failed. The page was not loaded.</string>
+    <string name="daily_usage_save_error">Daily usage could not be saved. NoScroll will retry.</string>
+
+    <string name="daily_limits_menu">Daily limits</string>
+    <string name="daily_limits_title">Daily usage limits</string>
+    <string name="daily_limits_intro">Instagram and YouTube limits are separate. Only use inside NoScroll is counted.</string>
+    <string name="daily_limit_switch">Daily usage limit</string>
+    <string name="daily_limit_duration">Daily allowance: %1$s</string>
+    <string name="daily_limit_choose_duration">Choose daily allowance</string>
+    <string name="daily_limit_minutes_label">Minutes per day</string>
+    <string name="daily_limit_used">Used today: %1$s</string>
+    <string name="daily_limit_remaining">Remaining today: %1$s</string>
+    <string name="daily_limit_remaining_off">Remaining today: no active limit</string>
+    <string name="daily_limit_off_detail">The limit is off, so NoScroll is not counting this service.</string>
+    <string name="daily_limit_on_detail">NoScroll counts this service only while it is open and visible with this limit on.</string>
+    <string name="daily_limit_locked_detail">Today\'s limit is reached and this service is locked until the next local day unless you unlock it for today.</string>
+    <string name="daily_limit_unlocked_detail">Unlocked for today. Usage is still counted, and your daily limit setting has not changed.</string>
+    <string name="daily_limit_loading">Loading today\'s usage…</string>
+    <string name="daily_limit_read_error">Could not load this service\'s usage. Try again.</string>
+    <string name="daily_limit_save_error">Could not save this limit. The previous setting is still shown.</string>
+    <string name="daily_limit_cancel">Cancel</string>
+    <string name="daily_limit_save">Save</string>
+    <string name="daily_limit_back">Back</string>
+    <string name="daily_limit_hours_format">%1$d h %2$d min</string>
+    <string name="daily_limit_minutes_format">%1$d min %2$d sec</string>
+    <string name="daily_limit_seconds_format">%1$d sec</string>
+
+    <string name="limit_lock_title">Today\'s %1$s limit is reached</string>
+    <string name="limit_lock_message">You can unlock this service for today if you need to continue. Your daily limit setting and usage record stay unchanged and reset when a new day starts.</string>
+    <string name="limit_lock_usage_summary">Used today: %1$s • Daily limit: %2$s</string>
+    <string name="limit_lock_unlock_button">Unlock and continue</string>
+    <string name="limit_lock_unlock_error">Could not unlock. Please try again.</string>
+    <string name="limit_lock_switch_service">Switch to %1$s</string>
+    <string name="limit_lock_open_limits">Daily limits</string>
+    <string name="limit_lock_open_status">Status</string>
 </resources>

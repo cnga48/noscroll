@@ -1,0 +1,61 @@
+<resources>
+    <!-- app_name: kısa başlatıcı adı. app_name_full: uygulama içi ad. -->
+    <string name="app_name">NoScroll</string>
+    <string name="app_name_full">NoScroll</string>
+
+    <string name="shield_title">%1$s bir kenara alındı</string>
+    <string name="shield_subtitle">Sonsuz akış olmadan mesajlarını okuyabilir ve takip ettiğin kişileri görmeye devam edebilirsin.</string>
+    <string name="shield_primary">NoScroll\'da aç</string>
+    <string name="shield_secondary">Şimdi değil</string>
+    <string name="shield_unknown_app">Bu uygulama</string>
+
+    <!-- Android erişilebilirlik ayarları ekranında gösterilir. -->
+    <string name="accessibility_description">NoScroll, kenara almayı seçtiğin bir uygulamayı açtığında koruma ekranını gösterebilmek için ön plandaki uygulamanın hangisi olduğunu kontrol eder. Hiçbir uygulamanın içeriğini okuyamaz ve içeride dokunma ya da işlem yapmaz.</string>
+
+    <string name="status_button">Durum</string>
+    <string name="switch_service_button">%1$s servisine geç</string>
+    <string name="status_title">Engelleme durumu</string>
+    <string name="status_enabled">Engelleme AÇIK</string>
+    <string name="status_disabled">Engelleme KAPALI</string>
+    <string name="status_disabled_detail">Android ayarlarında NoScroll erişilebilirlik servisi açılana kadar NoScroll devreye giremez. Bu işlem yapılana kadar aşağıdaki ayarlar uygulanmaz.</string>
+    <string name="status_open_settings">Erişilebilirlik Ayarlarını Aç</string>
+    <string name="status_shielded_apps">Korunan uygulamalar</string>
+    <string name="status_service_instagram">Instagram</string>
+    <string name="status_service_youtube">YouTube</string>
+    <string name="status_rule_warning">Bazı kurallar bu oturumda eşleşmedi ve güncel olmayabilir: %1$s</string>
+    <string name="security_verification_failed">NoScroll güvenlik doğrulaması başarısız oldu. Sayfa yüklenmedi.</string>
+    <string name="daily_usage_save_error">Günlük kullanım kaydedilemedi. NoScroll tekrar deneyecek.</string>
+
+    <string name="daily_limits_menu">Günlük limitler</string>
+    <string name="daily_limits_title">Günlük kullanım limitleri</string>
+    <string name="daily_limits_intro">Instagram ve YouTube limitleri birbirinden bağımsızdır. Yalnızca NoScroll içindeki kullanım sayılır.</string>
+    <string name="daily_limit_switch">Günlük kullanım limiti</string>
+    <string name="daily_limit_duration">Günlük süre: %1$s</string>
+    <string name="daily_limit_choose_duration">Günlük süre seç</string>
+    <string name="daily_limit_minutes_label">Günlük dakika</string>
+    <string name="daily_limit_used">Bugün kullanılan: %1$s</string>
+    <string name="daily_limit_remaining">Bugün kalan: %1$s</string>
+    <string name="daily_limit_remaining_off">Bugün kalan: etkin limit yok</string>
+    <string name="daily_limit_off_detail">Limit kapalı olduğu için NoScroll bu servisi saymıyor.</string>
+    <string name="daily_limit_on_detail">NoScroll bu servisi yalnızca limit açıkken, servis aktif ve görünür olduğunda sayar.</string>
+    <string name="daily_limit_locked_detail">Bugünkü limit doldu; bugün için kilidi kaldırmadığın sürece bu servis yeni güne kadar kilitli kalır.</string>
+    <string name="daily_limit_unlocked_detail">Kilit bugün için kaldırıldı. Kullanım sayımı devam ediyor ve günlük limit ayarın değişmedi.</string>
+    <string name="daily_limit_loading">Bugünkü kullanım yükleniyor…</string>
+    <string name="daily_limit_read_error">Bu servisin kullanım bilgisi yüklenemedi. Tekrar dene.</string>
+    <string name="daily_limit_save_error">Bu limit kaydedilemedi. Önceki ayar gösterilmeye devam ediyor.</string>
+    <string name="daily_limit_cancel">İptal</string>
+    <string name="daily_limit_save">Kaydet</string>
+    <string name="daily_limit_back">Geri</string>
+    <string name="daily_limit_hours_format">%1$d sa %2$d dk</string>
+    <string name="daily_limit_minutes_format">%1$d dk %2$d sn</string>
+    <string name="daily_limit_seconds_format">%1$d sn</string>
+
+    <string name="limit_lock_title">Bugünkü %1$s süren doldu</string>
+    <string name="limit_lock_message">İstersen bugünkü kilidi kaldırıp devam edebilirsin. Günlük limit ayarın ve kullanım kaydın değişmez; yeni gün başladığında sıfırlanır.</string>
+    <string name="limit_lock_usage_summary">Bugün kullanılan: %1$s • Günlük limit: %2$s</string>
+    <string name="limit_lock_unlock_button">Kilidi kaldır ve devam et</string>
+    <string name="limit_lock_unlock_error">Kilit kaldırılamadı. Lütfen tekrar dene.</string>
+    <string name="limit_lock_switch_service">%1$s servisine geç</string>
+    <string name="limit_lock_open_limits">Günlük limitler</string>
+    <string name="limit_lock_open_status">Durum</string>
+</resources>

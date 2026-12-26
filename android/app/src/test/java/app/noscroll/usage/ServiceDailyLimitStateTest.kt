@@ -133,4 +133,67 @@ class ServiceDailyLimitStateTest {
         assertFalse(youtube.isWarningDue)
         assertEquals(null, youtube.warningShownDayKey)
     }
+
+    @Test
+    fun unlockingForCurrentDayKeepsLimitAndUsageAndContinuesCountingWithoutRelocking() {
+        val reached = state(limitSeconds = 60).recordUsage(60_000L)
+        assertTrue(reached.isLimitReached)
+        assertTrue(reached.isLocked)
+        assertFalse(reached.isUnlockedForCurrentDay)
+
+        val unlocked = reached.unlockForCurrentDay()
+        assertTrue(unlocked.isLimitReached)
+        assertTrue(unlocked.isUnlockedForCurrentDay)
+        assertFalse(unlocked.isLocked)
+        assertTrue(unlocked.dailyLimitEnabled)
+        assertEquals(60L, unlocked.dailyLimitSeconds)
+        assertEquals(60_000L, unlocked.usedMilliseconds)
+        assertEquals("2026-12-25", unlocked.limitReachedDayKey)
+        assertEquals("2026-12-25", unlocked.unlockedDayKey)
+
+        val continued = unlocked.recordUsage(15_000L)
+        assertEquals(75_000L, continued.usedMilliseconds)
+        assertTrue(continued.isLimitReached)
+        assertTrue(continued.isUnlockedForCurrentDay)
+        assertFalse(continued.isLocked)
+    }
+
+    @Test
+    fun unlockDoesNothingBeforeLimitIsReached() {
+        val partial = state(limitSeconds = 60).recordUsage(30_000L)
+        assertEquals(partial, partial.unlockForCurrentDay())
+        assertEquals(null, partial.unlockForCurrentDay().unlockedDayKey)
+    }
+
+    @Test
+    fun advancingDayClearsTemporaryUnlockAlongWithUsageAndLock() {
+        val unlocked = state(limitSeconds = 60)
+            .recordUsage(60_000L)
+            .unlockForCurrentDay()
+            .recordUsage(20_000L)
+
+        val nextDay = unlocked.advanceTo(ServiceDailyLimitDay("2026-12-26", 2))
+        assertEquals(0L, nextDay.usedMilliseconds)
+        assertEquals(null, nextDay.limitReachedDayKey)
+        assertEquals(null, nextDay.warningShownDayKey)
+        assertEquals(null, nextDay.unlockedDayKey)
+        assertTrue(nextDay.dailyLimitEnabled)
+        assertEquals(60L, nextDay.dailyLimitSeconds)
+        assertFalse(nextDay.isLimitReached)
+        assertFalse(nextDay.isUnlockedForCurrentDay)
+        assertFalse(nextDay.isLocked)
+    }
+
+    @Test
+    fun unlockingOneServiceDoesNotUnlockAnother() {
+        val instagram = state(service = "instagram", limitSeconds = 60)
+            .recordUsage(60_000L)
+            .unlockForCurrentDay()
+        val youtube = state(service = "youtube", limitSeconds = 60)
+            .recordUsage(60_000L)
+
+        assertFalse(instagram.isLocked)
+        assertTrue(youtube.isLocked)
+        assertEquals(null, youtube.unlockedDayKey)
+    }
 }

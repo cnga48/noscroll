@@ -8,13 +8,15 @@ import org.json.JSONObject
 internal interface UsagePreferenceValues {
     fun get(key: String): String?
     fun put(key: String, value: String): Boolean
+    fun clear(): Boolean
 }
 
 internal class UsagePersistenceException(
     message: String,
     /** True only when the pending serialized state already contains this call's usage piece. */
     val attemptedUsageIsPending: Boolean,
-) : IllegalStateException(message)
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
 
 private class SharedPreferencesUsageValues(context: Context) : UsagePreferenceValues {
     private val preferences: SharedPreferences =
@@ -27,6 +29,8 @@ private class SharedPreferencesUsageValues(context: Context) : UsagePreferenceVa
     // from a serialized background dispatcher during Activity integration.
     override fun put(key: String, value: String): Boolean =
         preferences.edit().putString(key, value).commit()
+
+    override fun clear(): Boolean = preferences.edit().clear().commit()
 
     private companion object {
         const val PREFERENCES_NAME = "noscroll.daily-usage"
@@ -92,6 +96,76 @@ class ServiceUsageStore internal constructor(
         return updated
     }
 
+    @Synchronized
+    fun unlockForCurrentDay(
+        serviceId: String,
+        day: ServiceDailyLimitDay,
+    ): ServiceDailyLimitState {
+        retryPending(serviceId)
+        val current = stateFor(serviceId, day)
+        val updated = current.unlockForCurrentDay()
+        if (updated != current) save(updated)
+        return updated
+    }
+
+    /**
+     * Retries every pending record before clearing the dedicated usage store.
+     * A failed clear restores the previous service records and reports failure.
+     */
+    @Synchronized
+    fun clearAll() {
+        retryAllPending()
+        val previous = listOf(INSTAGRAM, YOUTUBE).mapNotNull { serviceId ->
+            val key = keyFor(serviceId)
+            values.get(key)?.let { key to it }
+        }.toMap()
+
+        val cleared = try {
+            values.clear()
+        } catch (failure: RuntimeException) {
+            restoreAfterFailedClear(previous, failure)
+        }
+        if (!cleared) restoreAfterFailedClear(previous)
+
+        pendingWrites.clear()
+    }
+
+    private fun retryAllPending() {
+        pendingWrites.keys.toList().forEach { key ->
+            val serialized = checkNotNull(pendingWrites[key])
+            if (!values.put(key, serialized)) throw UsagePersistenceException(
+                "Could not retry pending daily usage before clearing",
+                attemptedUsageIsPending = false,
+            )
+            pendingWrites.remove(key)
+        }
+    }
+
+    private fun restoreAfterFailedClear(
+        previous: Map<String, String>,
+        clearFailure: RuntimeException? = null,
+    ): Nothing {
+        var restorationFailure: Throwable? = null
+        previous.forEach { (key, serialized) ->
+            val restored = runCatching { values.put(key, serialized) }.getOrDefault(false)
+            if (restored) pendingWrites.remove(key)
+            else {
+                pendingWrites[key] = serialized
+                if (restorationFailure == null) {
+                    restorationFailure = IllegalStateException("Could not restore a daily usage record after clear failed")
+                }
+            }
+        }
+
+        val cause = restorationFailure ?: clearFailure
+        val message = if (restorationFailure == null) {
+            "Could not clear daily usage; previous records were restored"
+        } else {
+            "Could not clear daily usage; restoring previous records remains pending"
+        }
+        throw UsagePersistenceException(message, attemptedUsageIsPending = false, cause = cause)
+    }
+
     private fun save(state: ServiceDailyLimitState, attemptedUsage: Boolean = false) {
         val key = keyFor(state.serviceId)
         val serialized = encode(state)
@@ -136,6 +210,7 @@ class ServiceUsageStore internal constructor(
         .put("usedMilliseconds", state.usedMilliseconds)
         .put("limitReachedDayKey", state.limitReachedDayKey ?: JSONObject.NULL)
         .put("warningShownDayKey", state.warningShownDayKey ?: JSONObject.NULL)
+        .put("unlockedDayKey", state.unlockedDayKey ?: JSONObject.NULL)
         .toString()
 
     private fun decode(serialized: String): ServiceDailyLimitState {
@@ -150,6 +225,7 @@ class ServiceUsageStore internal constructor(
             usedMilliseconds = json.getLong("usedMilliseconds"),
             limitReachedDayKey = json.nullableString("limitReachedDayKey"),
             warningShownDayKey = json.nullableString("warningShownDayKey"),
+            unlockedDayKey = json.nullableString("unlockedDayKey"),
         )
     }
 

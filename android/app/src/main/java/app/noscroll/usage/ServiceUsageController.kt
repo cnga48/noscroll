@@ -37,6 +37,12 @@ private class SystemLocalDayProvider : LocalDayProvider {
     }
 }
 
+/** Result of attempting to start a usage session, carrying the current service state. */
+data class SessionStartResult(
+    val started: Boolean,
+    val state: ServiceDailyLimitState,
+)
+
 /**
  * Owns at most one in-memory usage session. It deliberately has no Activity,
  * WebView, timer, or persisted active-session dependency; the host calls the
@@ -67,6 +73,21 @@ class ServiceUsageController(
         return commandQueue.submitFuture { startSessionAt(serviceId, at) }
     }
 
+    fun enqueueStartSessionWithState(serviceId: String): CompletableFuture<SessionStartResult> {
+        val at = sample()
+        return commandQueue.submitFuture { startSessionWithStateAt(serviceId, at) }
+    }
+
+    fun enqueueUnlockForCurrentDay(serviceId: String): CompletableFuture<ServiceDailyLimitState> {
+        val at = sample()
+        return commandQueue.submitFuture { unlockAt(serviceId, at) }
+    }
+
+    fun enqueueMillisUntilNextDayBoundary(): CompletableFuture<Long> {
+        val now = wallTime.wallTimeMillis()
+        return commandQueue.submitFuture { (days.nextBoundaryAfter(now) - now).coerceAtLeast(1L) }
+    }
+
     fun enqueueCheckpoint(): CompletableFuture<ServiceDailyLimitState?> {
         val at = sample()
         return commandQueue.submitFuture { checkpointAt(at) }
@@ -83,6 +104,27 @@ class ServiceUsageController(
         }
     }
 
+    /** Stops the active session, flushes pending Store writes, then clears both service records. */
+    fun enqueueClearDailyUsage(): CompletableFuture<Unit> {
+        pendingStopRequests.incrementAndGet()
+        val at = sample()
+        return commandQueue.submitFuture {
+            try {
+                clearDailyUsageAt(at)
+            } finally {
+                pendingStopRequests.decrementAndGet()
+            }
+        }
+    }
+
+    /** Holds the Controller monitor across stop and clear so synchronous callers cannot interleave. */
+    @Synchronized
+    private fun clearDailyUsageAt(at: TimeSample) {
+        // stopAt uses the same reentrant Controller monitor.
+        stopAt(at)
+        store.clearAll()
+    }
+
     fun enqueueConfigureLimit(serviceId: String, enabled: Boolean, limitSeconds: Long): CompletableFuture<ServiceDailyLimitState> {
         val at = sample()
         return commandQueue.submitFuture { configureAt(serviceId, enabled, limitSeconds, at) }
@@ -94,6 +136,10 @@ class ServiceUsageController(
 
     fun enqueueMillisUntilLimit(serviceId: String): CompletableFuture<Long?> =
         commandQueue.submitFuture { millisUntilLimit(serviceId) }
+
+    /** Reads the complete persisted state in command order, checkpointing an active session as [stateFor] does. */
+    fun enqueueStateFor(serviceId: String): CompletableFuture<ServiceDailyLimitState> =
+        commandQueue.submitFuture { stateFor(serviceId) }
 
     /** Queue shutdown is for final owner teardown; an Activity should retain one controller. */
     fun close() { commandQueue.shutdown() }
@@ -131,12 +177,22 @@ class ServiceUsageController(
     private fun startSessionAt(serviceId: String, at: TimeSample): Boolean {
         requireSupportedService(serviceId)
         if (session?.serviceId == serviceId) return true
+        return startSessionWithStateAt(serviceId, at).started
+    }
+
+    @Synchronized
+    private fun startSessionWithStateAt(serviceId: String, at: TimeSample): SessionStartResult {
+        requireSupportedService(serviceId)
+        if (session?.serviceId == serviceId) {
+            val activeState = checkpointInternal(at) ?: store.stateFor(serviceId, days.dayAt(at.wall))
+            return SessionStartResult(session?.serviceId == serviceId, activeState)
+        }
         stopSessionInternal(at)
         retryPendingStop(serviceId)
 
         val wallNow = at.wall
         val state = store.stateFor(serviceId, days.dayAt(wallNow))
-        if (!state.dailyLimitEnabled || state.isLimitReached) return false
+        if (!state.dailyLimitEnabled || state.isLocked) return SessionStartResult(false, state)
 
         // Use the period actually held by the store. A clock rollback can make
         // the current local date older than the saved high-water period.
@@ -146,7 +202,19 @@ class ServiceUsageController(
             lastElapsedRealtimeMillis = at.elapsed,
             lastWallTimeMillis = wallNow,
         )
-        return true
+        return SessionStartResult(true, state)
+    }
+
+    /** Lifts today's lock for one service without modifying its limit or usage. */
+    @Synchronized
+    fun unlockForCurrentDay(serviceId: String): ServiceDailyLimitState =
+        unlockAt(serviceId, sample())
+
+    @Synchronized
+    private fun unlockAt(serviceId: String, at: TimeSample): ServiceDailyLimitState {
+        requireSupportedService(serviceId)
+        retryPendingStop(serviceId)
+        return store.unlockForCurrentDay(serviceId, days.dayAt(at.wall))
     }
 
     /** Checkpoints and closes the active session, if any. */
@@ -239,7 +307,7 @@ class ServiceUsageController(
             val credited = store.recordUsage(active.serviceId, credit.day, credit.milliseconds)
             active.pendingCredit = null
             active.day = ServiceDailyLimitDay(credited.localDayKey, credited.daySequence)
-            if (credited.isLimitReached) { session = null; return credited }
+            if (credited.isLocked) { session = null; return credited }
         }
         val elapsedDelta = (elapsedNow - active.lastElapsedRealtimeMillis).coerceAtLeast(0)
         val observedDay = days.dayAt(wallNow)
@@ -268,7 +336,7 @@ class ServiceUsageController(
         active.day = ServiceDailyLimitDay(updated.localDayKey, updated.daySequence)
         active.lastElapsedRealtimeMillis = elapsedNow
         active.lastWallTimeMillis = wallNow
-        if (updated.isLimitReached && session === active) session = null
+        if (updated.isLocked && session === active) session = null
         return updated
     }
 

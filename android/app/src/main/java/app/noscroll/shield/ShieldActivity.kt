@@ -97,7 +97,7 @@ class ShieldActivity : Activity() {
     private fun friendlyName(pkg: String?): String = when (pkg) {
         "com.instagram.android" -> "Instagram"
         "com.google.android.youtube" -> "YouTube"
-        else -> "This app"
+        else -> getString(R.string.shield_unknown_app)
     }
 
     companion object {

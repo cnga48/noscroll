@@ -35,6 +35,7 @@ data class ServiceDailyLimitState(
     val usedMilliseconds: Long = 0,
     val limitReachedDayKey: String? = null,
     val warningShownDayKey: String? = null,
+    val unlockedDayKey: String? = null,
 ) {
     init {
         require(serviceId.isNotBlank()) { "serviceId must not be blank" }
@@ -53,9 +54,17 @@ data class ServiceDailyLimitState(
     private val limitMilliseconds: Long
         get() = dailyLimitSeconds * 1_000
 
-    /** The limit lock is derived from the current limit and usage. */
+    /** True once the configured threshold has been reached for the current day. */
     val isLimitReached: Boolean
         get() = dailyLimitEnabled && dailyLimitSeconds > 0 && usedMilliseconds >= limitMilliseconds
+
+    /** True when the user explicitly lifted today's lock for this service. */
+    val isUnlockedForCurrentDay: Boolean
+        get() = unlockedDayKey == localDayKey
+
+    /** True when the limit is reached and the user has not unlocked this service for today. */
+    val isLocked: Boolean
+        get() = isLimitReached && !isUnlockedForCurrentDay
 
     /** Remaining enabled-limit time; null means there is no active daily limit. */
     val remainingLimitMilliseconds: Long?
@@ -74,10 +83,14 @@ data class ServiceDailyLimitState(
             return remaining > 0 && remaining <= warningLead
         }
 
-    /** Adds a measured piece only while this service's daily limit is enabled. */
+    /**
+     * Adds a measured piece while this service's daily limit is enabled and the
+     * service is not currently locked. After a same-day unlock, counting
+     * continues without re-locking for the rest of this logical day.
+     */
     fun recordUsage(milliseconds: Long): ServiceDailyLimitState {
         require(milliseconds >= 0) { "usage duration must not be negative" }
-        if (!dailyLimitEnabled || milliseconds == 0L || isLimitReached) return this
+        if (!dailyLimitEnabled || milliseconds == 0L || isLocked) return this
 
         val total = if (Long.MAX_VALUE - usedMilliseconds < milliseconds) {
             Long.MAX_VALUE
@@ -87,6 +100,13 @@ data class ServiceDailyLimitState(
         val reachedDay = if (total >= limitMilliseconds) localDayKey else null
         return copy(usedMilliseconds = total, limitReachedDayKey = reachedDay)
     }
+
+    /**
+     * Lifts today's lock for this service without changing its daily limit
+     * setting, usage counter, or limit-reached marker.
+     */
+    fun unlockForCurrentDay(): ServiceDailyLimitState =
+        if (!isLimitReached || isUnlockedForCurrentDay) this else copy(unlockedDayKey = localDayKey)
 
     /** Marks a due warning as dismissed/shown without changing usage. */
     fun markWarningShown(): ServiceDailyLimitState =
@@ -127,6 +147,7 @@ data class ServiceDailyLimitState(
             usedMilliseconds = 0,
             limitReachedDayKey = null,
             warningShownDayKey = null,
+            unlockedDayKey = null,
         )
     }
 

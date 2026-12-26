@@ -46,7 +46,7 @@ class StatusActivity : Activity() {
             text = "‹"
             textSize = 38f
             gravity = Gravity.CENTER
-            contentDescription = "Back"
+            contentDescription = getString(R.string.daily_limit_back)
             setTextColor(0xFF202124.toInt())
             setPadding(0, 0, dp(20), dp(4))
             setOnClickListener { finish() }
